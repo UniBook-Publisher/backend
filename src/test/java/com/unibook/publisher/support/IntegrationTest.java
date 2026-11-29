@@ -18,6 +18,7 @@ import java.lang.annotation.Target;
 @SpringBootTest(
         properties = {
                 "spring.jpa.hibernate.ddl-auto=create-drop",
+                "app.scheduling.enabled=false",
                 "file-storage.type=LOCAL",
                 "file-storage.location=build/test-uploads",
                 "security.jwt.secret=e2e-test-secret-key-that-is-long-enough-for-hs256-signatures",

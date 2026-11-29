@@ -34,5 +34,22 @@ services:
       exit 0;
       "
 
+  # Спільна БД для запуску кількох інстансів (ShedLock). Запуск: docker compose --profile postgres up -d
+  postgres:
+    image: postgres:17-alpine
+    container_name: unibook-postgres
+    restart: unless-stopped
+    profiles: ["postgres"]
+    ports:
+      - "5432:5432"
+    # значення збігаються з дефолтами application-postgres.properties
+    environment:
+      POSTGRES_DB: unibook_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
 volumes:
   minio_data:
+  postgres_data:
