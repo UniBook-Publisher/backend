@@ -29,6 +29,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @SpringBootTest(
         properties = {
                 "spring.jpa.hibernate.ddl-auto=create-drop",
+                "app.scheduling.enabled=false",
                 "file-storage.type=LOCAL",
                 "file-storage.location=build/test-uploads",
                 "security.jwt.secret=audit-test-secret-key-that-is-long-enough-for-hs256-signatures",
