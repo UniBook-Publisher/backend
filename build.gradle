@@ -21,6 +21,7 @@ repositories {
 
 ext {
 	set('springModulithVersion', "2.1.1")
+	set('springAiVersion', "2.0.3")
 }
 
 def coverageExcludes = [
@@ -64,6 +65,7 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
 	implementation 'org.springframework.modulith:spring-modulith-starter-core'
 	implementation 'org.springframework.modulith:spring-modulith-starter-jdbc'
+	implementation 'org.springframework.ai:spring-ai-starter-model-openai'
   	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.0'
 	implementation 'org.thymeleaf.extras:thymeleaf-extras-springsecurity6'
 	implementation 'io.github.java-diff-utils:java-diff-utils:4.12'
@@ -98,6 +100,7 @@ dependencies {
 dependencyManagement {
 	imports {
 		mavenBom "org.springframework.modulith:spring-modulith-bom:${springModulithVersion}"
+		mavenBom "org.springframework.ai:spring-ai-bom:${springAiVersion}"
 	}
 }
 
