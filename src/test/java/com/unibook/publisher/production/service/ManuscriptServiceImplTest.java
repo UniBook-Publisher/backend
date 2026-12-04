@@ -2,9 +2,15 @@ package com.unibook.publisher.production.service;
 
 import com.unibook.publisher.common.enums.UserRole;
 import com.unibook.publisher.common.event.*;
+import com.unibook.publisher.common.exception.badrequest.FileIsEmptyException;
+import com.unibook.publisher.common.exception.badrequest.FileTooLargeException;
+import com.unibook.publisher.common.exception.badrequest.InvalidFileTypeException;
+import com.unibook.publisher.common.exception.business.FileUploadException;
 import com.unibook.publisher.common.exception.notfound.GenreNotFoundException;
 import com.unibook.publisher.common.exception.notfound.ManuscriptNotFoundException;
 import com.unibook.publisher.common.exception.state.InvalidStateTransitionException;
+import com.unibook.publisher.common.exception.storage.FileReadException;
+import com.unibook.publisher.common.exception.storage.FileStorageException;
 import com.unibook.publisher.common.logging.AppLogger;
 import com.unibook.publisher.common.security.AuthenticatedUser;
 import com.unibook.publisher.identity.api.UserLookupService;
@@ -16,21 +22,27 @@ import com.unibook.publisher.production.entity.response.ManuscriptResponse;
 import com.unibook.publisher.production.enums.ManuscriptStatus;
 import com.unibook.publisher.production.repository.GenreRepository;
 import com.unibook.publisher.production.repository.ManuscriptRepository;
+import com.unibook.publisher.storage.FileStorageService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.*;
 
 import static com.unibook.publisher.testutil.TestUsers.asUser;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -50,6 +62,9 @@ public class ManuscriptServiceImplTest {
 
     @Mock
     private GenreRepository genreRepository;
+
+    @Mock
+    private FileStorageService fileStorageService;
 
     @Mock
     private AppLogger logger;
@@ -235,35 +250,102 @@ public class ManuscriptServiceImplTest {
         ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest(
                 "Гаррі Поттер",
                 "Анотація до книги Гаррі Поттер",
-                "url",
                 List.of(UUID.randomUUID())
         );
+        MockMultipartFile draft = new MockMultipartFile("draft", "harry.pdf", "application/pdf", new byte[]{1, 2, 3});
 
-        Manuscript saved = new Manuscript(
+        Manuscript pending = new Manuscript(
                 manuscriptId,
                 request.title(),
                 authorId,
                 ManuscriptStatus.SUBMITTED,
                 Set.of(),
                 request.annotation(),
-                request.draftFileUrl(),
+                null,
                 Instant.now()
         );
-        when(manuscriptRepository.save(any(Manuscript.class))).thenReturn(saved);
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenReturn(pending);
+        when(fileStorageService.put(startsWith(authorId + "/" + manuscriptId + "/drafts/"), any(), eq(3L), eq("application/pdf")))
+                .thenAnswer(invocation -> "unibook/" + invocation.getArgument(0));
 
         UserSummary authorSummary = new UserSummary(authorId, "Джоан Роулінг", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
         when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
 
-        ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request);
+        ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request, draft);
         assertNotNull(response);
         assertEquals(manuscriptId, response.manuscriptId());
         assertEquals("Гаррі Поттер", response.title());
         assertEquals(ManuscriptStatus.SUBMITTED, response.status());
         assertEquals("Джоан Роулінг", response.authorDisplayName());
+        assertThat(pending.getDraftFileUrl())
+                .startsWith("unibook/" + authorId + "/" + manuscriptId + "/drafts/")
+                .endsWith(".pdf");
 
         verify(genreRepository, times(1)).findAllById(request.genreIds());
-        verify(manuscriptRepository, times(1)).save(any(Manuscript.class));
+        verify(manuscriptRepository, times(2)).saveAndFlush(any(Manuscript.class));
         verify(publisher, times(1)).publishEvent(any(ManuscriptSubmittedEvent.class));
+    }
+
+    @Test
+    void submitManuscript_MissingDraft_ThrowsFileIsEmpty() {
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        MockMultipartFile empty = new MockMultipartFile("draft", "draft.pdf", "application/pdf", new byte[0]);
+
+        assertThrows(FileIsEmptyException.class, () -> manuscriptService.submitManuscript(asUser(UUID.randomUUID()), request, null));
+        assertThrows(FileIsEmptyException.class, () -> manuscriptService.submitManuscript(asUser(UUID.randomUUID()), request, empty));
+        verifyNoInteractions(manuscriptRepository, fileStorageService);
+    }
+
+    @Test
+    void submitManuscript_UnsupportedExtension_ThrowsInvalidFileType() {
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        MockMultipartFile draft = new MockMultipartFile("draft", "draft.exe", "application/octet-stream", new byte[]{1});
+
+        assertThrows(InvalidFileTypeException.class, () -> manuscriptService.submitManuscript(asUser(UUID.randomUUID()), request, draft));
+        verifyNoInteractions(manuscriptRepository, fileStorageService);
+    }
+
+    @Test
+    void submitManuscript_DraftTooLarge_ThrowsFileTooLarge() {
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        MockMultipartFile draft = new MockMultipartFile("draft", "draft.txt", "text/plain", new byte[10 * 1024 * 1024 + 1]);
+
+        assertThrows(FileTooLargeException.class, () -> manuscriptService.submitManuscript(asUser(UUID.randomUUID()), request, draft));
+        verifyNoInteractions(manuscriptRepository, fileStorageService);
+    }
+
+    @Test
+    void submitManuscript_UploadFails_PropagatesExceptionForRollback() {
+        UUID authorId = UUID.randomUUID();
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        Manuscript pending = new Manuscript(UUID.randomUUID(), "Назва", authorId, ManuscriptStatus.SUBMITTED, Set.of(), "Анотація", "", Instant.now());
+
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenReturn(pending);
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenThrow(new FileStorageException("draft.txt"));
+
+        assertThrows(FileStorageException.class, () -> manuscriptService.submitManuscript(asUser(authorId), request, draftFile()));
+        verify(manuscriptRepository, times(1)).saveAndFlush(any(Manuscript.class));
+        verify(fileStorageService, never()).delete(any());
+        verify(publisher, never()).publishEvent(any());
+    }
+
+    @Test
+    void submitManuscript_DbFails_DeletesUploadedDraft() {
+        UUID authorId = UUID.randomUUID();
+        UUID manuscriptId = UUID.randomUUID();
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        MockMultipartFile draft = new MockMultipartFile("draft", "draft.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document", new byte[]{1});
+        Manuscript pending = new Manuscript(manuscriptId, "Назва", authorId, ManuscriptStatus.SUBMITTED, Set.of(), "Анотація", null, Instant.now());
+
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class)))
+                .thenReturn(pending)
+                .thenThrow(new IllegalStateException("db down"));
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/draft-key.docx");
+
+        assertThrows(FileUploadException.class, () -> manuscriptService.submitManuscript(asUser(authorId), request, draft));
+        verify(fileStorageService).delete("unibook/draft-key.docx");
+        verify(publisher, never()).publishEvent(any());
     }
 
     @Test
@@ -773,26 +855,69 @@ public class ManuscriptServiceImplTest {
         ManuscriptUpdateRequest request = new ManuscriptUpdateRequest(
                 "Нова назва",
                 "Нова анотація",
-                "new-url",
                 Set.of(genreId1, genreId2)
         );
 
         when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
         when(genreRepository.findAllById(request.genreIds())).thenReturn(List.of(genre1, genre2));
-        when(manuscriptRepository.save(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
         when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
 
-        ManuscriptResponse response = manuscriptService.updateManuscript(id, request);
+        ManuscriptResponse response = manuscriptService.updateManuscript(id, request, null);
 
         assertNotNull(response);
         assertEquals("Нова назва", response.title());
         assertEquals(2, response.genres().size());
+        assertEquals("old-url", manuscript.getDraftFileUrl());
 
         verify(manuscriptRepository, times(1)).findByIdWithGenres(id);
         verify(genreRepository, times(1)).findAllById(request.genreIds());
-        verify(manuscriptRepository, times(1)).save(any(Manuscript.class));
+        verify(manuscriptRepository, times(1)).saveAndFlush(any(Manuscript.class));
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    void updateManuscript_WithNewDraft_ReplacesDraftFile() {
+        UUID id = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        UUID genreId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(id, "Стара назва", authorId, ManuscriptStatus.SUBMITTED,
+                new HashSet<>(), "Стара анотація", "unibook/old-draft.pdf", Instant.now());
+        ManuscriptUpdateRequest request = new ManuscriptUpdateRequest("Нова назва", "Нова анотація", Set.of(genreId));
+        MockMultipartFile draft = new MockMultipartFile("draft", "v2.md", "text/markdown", new byte[]{1, 2});
+
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(genreRepository.findAllById(request.genreIds())).thenReturn(List.of(new Genre(genreId, "Фантастика")));
+        when(fileStorageService.put(startsWith(authorId + "/" + id + "/drafts/"), any(), eq(2L), eq("text/markdown")))
+                .thenReturn("unibook/new-draft.md");
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        manuscriptService.updateManuscript(id, request, draft);
+
+        assertEquals("unibook/new-draft.md", manuscript.getDraftFileUrl());
+        verify(fileStorageService).delete("unibook/old-draft.pdf");
+        verify(fileStorageService, never()).delete("unibook/new-draft.md");
+    }
+
+    @Test
+    void updateManuscript_DbFails_DeletesNewDraftAndKeepsOld() {
+        UUID id = UUID.randomUUID();
+        UUID genreId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(id, "Стара назва", UUID.randomUUID(), ManuscriptStatus.SUBMITTED,
+                new HashSet<>(), "Стара анотація", "unibook/old-draft.pdf", Instant.now());
+        ManuscriptUpdateRequest request = new ManuscriptUpdateRequest("Нова назва", "Нова анотація", Set.of(genreId));
+        MockMultipartFile draft = new MockMultipartFile("draft", "v2.txt", "text/plain", new byte[]{1});
+
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(genreRepository.findAllById(request.genreIds())).thenReturn(List.of(new Genre(genreId, "Фантастика")));
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/new-draft.txt");
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenThrow(new IllegalStateException("db down"));
+
+        assertThrows(FileUploadException.class, () -> manuscriptService.updateManuscript(id, request, draft));
+        verify(fileStorageService).delete("unibook/new-draft.txt");
+        verify(fileStorageService, never()).delete("unibook/old-draft.pdf");
     }
 
     @Test
@@ -801,15 +926,14 @@ public class ManuscriptServiceImplTest {
         ManuscriptUpdateRequest request = new ManuscriptUpdateRequest(
                 "Нова назва",
                 "Нова анотація",
-                "new-url",
                 Set.of(UUID.randomUUID())
         );
 
         when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.empty());
-        assertThrows(ManuscriptNotFoundException.class, () -> manuscriptService.updateManuscript(id, request));
+        assertThrows(ManuscriptNotFoundException.class, () -> manuscriptService.updateManuscript(id, request, null));
         verify(manuscriptRepository, times(1)).findByIdWithGenres(id);
         verify(genreRepository, never()).findAllById(any());
-        verify(manuscriptRepository, never()).save(any());
+        verify(manuscriptRepository, never()).saveAndFlush(any());
     }
 
     @Test
@@ -833,16 +957,15 @@ public class ManuscriptServiceImplTest {
         ManuscriptUpdateRequest request = new ManuscriptUpdateRequest(
                 "Нова назва",
                 "Нова анотація",
-                "new-url",
                 Set.of(existingGenreId, missingGenreId)
         );
 
         when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
         when(genreRepository.findAllById(request.genreIds())).thenReturn(List.of(genre));
-        assertThrows(GenreNotFoundException.class, () -> manuscriptService.updateManuscript(id, request));
+        assertThrows(GenreNotFoundException.class, () -> manuscriptService.updateManuscript(id, request, null));
         verify(manuscriptRepository, times(1)).findByIdWithGenres(id);
         verify(genreRepository, times(1)).findAllById(request.genreIds());
-        verify(manuscriptRepository, never()).save(any());
+        verify(manuscriptRepository, never()).saveAndFlush(any());
     }
 
     @Test
@@ -885,7 +1008,6 @@ public class ManuscriptServiceImplTest {
         ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest(
                 "Без жанрів",
                 "Анотація",
-                "url",
                 null
         );
 
@@ -896,22 +1018,23 @@ public class ManuscriptServiceImplTest {
                 ManuscriptStatus.SUBMITTED,
                 new HashSet<>(),
                 request.annotation(),
-                request.draftFileUrl(),
+                null,
                 Instant.now()
         );
-        when(manuscriptRepository.save(any(Manuscript.class))).thenReturn(saved);
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenReturn(saved);
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/draft.txt");
 
         UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
         when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
 
-        ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request);
+        ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request, draftFile());
 
         assertNotNull(response);
         assertEquals(manuscriptId, response.manuscriptId());
         assertEquals("Без жанрів", response.title());
 
         verify(genreRepository, never()).findAllById(any());
-        verify(manuscriptRepository, times(1)).save(any(Manuscript.class));
+        verify(manuscriptRepository, times(2)).saveAndFlush(any(Manuscript.class));
         verify(publisher, times(1)).publishEvent(any(ManuscriptSubmittedEvent.class));
     }
 
@@ -923,7 +1046,6 @@ public class ManuscriptServiceImplTest {
         ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest(
                 "Порожній список",
                 "Анотація",
-                "url",
                 List.of()
         );
 
@@ -934,21 +1056,152 @@ public class ManuscriptServiceImplTest {
                 ManuscriptStatus.SUBMITTED,
                 new HashSet<>(),
                 request.annotation(),
-                request.draftFileUrl(),
+                null,
                 Instant.now()
         );
-        when(manuscriptRepository.save(any(Manuscript.class))).thenReturn(saved);
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenReturn(saved);
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/draft.txt");
 
         UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
         when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
 
-        ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request);
+        ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request, draftFile());
 
         assertNotNull(response);
         assertEquals("Порожній список", response.title());
 
         verify(genreRepository, never()).findAllById(any());
-        verify(manuscriptRepository, times(1)).save(any(Manuscript.class));
+        verify(manuscriptRepository, times(2)).saveAndFlush(any(Manuscript.class));
         verify(publisher, times(1)).publishEvent(any(ManuscriptSubmittedEvent.class));
+    }
+
+    @Test
+    void submitManuscript_InvalidContentTypeOrFilename_ThrowsInvalidFileType() {
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        AuthenticatedUser author = asUser(UUID.randomUUID());
+        MockMultipartFile noContentType = new MockMultipartFile("draft", "draft.pdf", null, new byte[]{1});
+        MockMultipartFile imageAsDraft = new MockMultipartFile("draft", "draft.pdf", "image/png", new byte[]{1});
+        MockMultipartFile noExtension = new MockMultipartFile("draft", "draft", "text/plain", new byte[]{1});
+        MockMultipartFile trailingDot = new MockMultipartFile("draft", "draft.", "text/plain", new byte[]{1});
+        MultipartFile noFilename = mock(MultipartFile.class);
+        when(noFilename.getSize()).thenReturn(1L);
+        when(noFilename.getContentType()).thenReturn("text/plain");
+
+        for (MultipartFile draft : List.of(noContentType, imageAsDraft, noExtension, trailingDot, noFilename))
+            assertThrows(InvalidFileTypeException.class, () -> manuscriptService.submitManuscript(author, request, draft));
+
+        verifyNoInteractions(manuscriptRepository, fileStorageService);
+    }
+
+    @Test
+    void submitManuscript_DraftReadError_ThrowsFileReadException() throws IOException {
+        UUID authorId = UUID.randomUUID();
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        MultipartFile draft = mock(MultipartFile.class);
+        when(draft.getSize()).thenReturn(1L);
+        when(draft.getContentType()).thenReturn("text/plain");
+        when(draft.getOriginalFilename()).thenReturn("draft.txt");
+        when(draft.getInputStream()).thenThrow(new IOException("broken stream"));
+        Manuscript pending = new Manuscript(UUID.randomUUID(), "Назва", authorId, ManuscriptStatus.SUBMITTED, Set.of(), "Анотація", "", Instant.now());
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenReturn(pending);
+
+        assertThrows(FileReadException.class, () -> manuscriptService.submitManuscript(asUser(authorId), request, draft));
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    void submitManuscript_DbFailsAndCleanupFails_StillThrowsFileUploadException() {
+        UUID authorId = UUID.randomUUID();
+        ManuscriptSubmissionRequest request = new ManuscriptSubmissionRequest("Назва", "Анотація", List.of(UUID.randomUUID()));
+        Manuscript pending = new Manuscript(UUID.randomUUID(), "Назва", authorId, ManuscriptStatus.SUBMITTED, Set.of(), "Анотація", "", Instant.now());
+
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class)))
+                .thenReturn(pending)
+                .thenThrow(new IllegalStateException("db down"));
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/draft.txt");
+        doThrow(new FileStorageException("unibook/draft.txt")).when(fileStorageService).delete("unibook/draft.txt");
+
+        assertThrows(FileUploadException.class, () -> manuscriptService.submitManuscript(asUser(authorId), request, draftFile()));
+        verify(logger).warn(anyString(), eq("unibook/draft.txt"), any(FileStorageException.class));
+    }
+
+    @Test
+    void updateManuscript_EmptyDraftPart_KeepsCurrentDraft() {
+        UUID id = UUID.randomUUID();
+        UUID genreId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(id, "Назва", UUID.randomUUID(), ManuscriptStatus.SUBMITTED,
+                new HashSet<>(), "Анотація", "unibook/old-draft.pdf", Instant.now());
+        MockMultipartFile emptyDraft = new MockMultipartFile("draft", "", "application/octet-stream", new byte[0]);
+
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(genreRepository.findAllById(Set.of(genreId))).thenReturn(List.of(new Genre(genreId, "Фантастика")));
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        manuscriptService.updateManuscript(id, new ManuscriptUpdateRequest("Нова", "Нова анотація", Set.of(genreId)), emptyDraft);
+
+        assertEquals("unibook/old-draft.pdf", manuscript.getDraftFileUrl());
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    void updateManuscript_WithoutDraftDbFails_ThrowsWithoutCleanup() {
+        UUID id = UUID.randomUUID();
+        UUID genreId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(id, "Назва", UUID.randomUUID(), ManuscriptStatus.SUBMITTED,
+                new HashSet<>(), "Анотація", "unibook/old-draft.pdf", Instant.now());
+
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(genreRepository.findAllById(Set.of(genreId))).thenReturn(List.of(new Genre(genreId, "Фантастика")));
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenThrow(new IllegalStateException("db down"));
+
+        ManuscriptUpdateRequest request = new ManuscriptUpdateRequest("Нова", "Нова анотація", Set.of(genreId));
+        assertThrows(FileUploadException.class, () -> manuscriptService.updateManuscript(id, request, null));
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    void updateManuscript_NewDraftWithoutPreviousDraft_DeletesNothing() {
+        UUID id = UUID.randomUUID();
+        UUID genreId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(id, "Назва", UUID.randomUUID(), ManuscriptStatus.SUBMITTED,
+                new HashSet<>(), "Анотація", null, Instant.now());
+
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(genreRepository.findAllById(Set.of(genreId))).thenReturn(List.of(new Genre(genreId, "Фантастика")));
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/new-draft.txt");
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        manuscriptService.updateManuscript(id, new ManuscriptUpdateRequest("Нова", "Нова анотація", Set.of(genreId)), draftFile());
+
+        assertEquals("unibook/new-draft.txt", manuscript.getDraftFileUrl());
+        verify(fileStorageService, never()).delete(any());
+    }
+
+    @Test
+    void updateManuscript_NewDraftInTransaction_DeletesOldDraftOnlyAfterCommit() {
+        UUID id = UUID.randomUUID();
+        UUID genreId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(id, "Назва", UUID.randomUUID(), ManuscriptStatus.SUBMITTED,
+                new HashSet<>(), "Анотація", "unibook/old-draft.pdf", Instant.now());
+
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(genreRepository.findAllById(Set.of(genreId))).thenReturn(List.of(new Genre(genreId, "Фантастика")));
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/new-draft.txt");
+        when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            manuscriptService.updateManuscript(id, new ManuscriptUpdateRequest("Нова", "Нова анотація", Set.of(genreId)), draftFile());
+            verify(fileStorageService, never()).delete(any());
+
+            TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            verify(fileStorageService).delete("unibook/old-draft.pdf");
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    private MockMultipartFile draftFile() {
+        return new MockMultipartFile("draft", "draft.txt", "text/plain", "Текст чернетки".getBytes());
     }
 }

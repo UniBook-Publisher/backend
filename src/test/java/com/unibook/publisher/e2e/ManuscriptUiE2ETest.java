@@ -38,7 +38,7 @@ class ManuscriptUiE2ETest extends BasePlaywrightTest {
         formPage
                 .fillTitle(title)
                 .fillAnnotation("Рукопис, поданий через браузерний інтерфейс під час e2e-тесту.")
-                .fillDraftFileUrl("https://storage.example.com/drafts/ui-e2e.docx")
+                .attachDraft("ui-e2e.txt", "UI e2e draft")
                 .checkGenre("Фантастика")
                 .submit();
 
@@ -63,7 +63,7 @@ class ManuscriptUiE2ETest extends BasePlaywrightTest {
         formPage
                 .fillTitle("UI validation manuscript")
                 .fillAnnotation("Цей рукопис не має жанру, тому форма має повернути помилку.")
-                .fillDraftFileUrl("https://storage.example.com/drafts/ui-validation.docx")
+                .attachDraft("ui-validation.txt", "UI validation draft")
                 .submit();
 
         assertThat(page).hasURL(baseUrl() + "/manuscripts/new");

@@ -12,6 +12,7 @@
         <form th:action="@{/manuscripts/new}"
               th:object="${manuscriptForm}"
               method="post"
+              enctype="multipart/form-data"
               novalidate>
 
             <div class="mb-3">
@@ -45,20 +46,21 @@
             </div>
 
             <div class="mb-3">
-                <label for="draftFileUrl" class="form-label">
-                    Посилання на файл чернетки
+                <label for="draft" class="form-label">
+                    Файл чернетки (.pdf, .docx, .txt, .md, до 10 МБ)
                 </label>
 
-                <input type="text"
-                       id="draftFileUrl"
-                       th:field="*{draftFileUrl}"
+                <input type="file"
+                       id="draft"
+                       name="draft"
+                       accept=".pdf,.docx,.txt,.md"
                        class="form-control"
-                       th:classappend="${#fields.hasErrors('draftFileUrl')} ? 'is-invalid'">
+                       th:classappend="${draftError != null} ? 'is-invalid'">
 
                 <div class="invalid-feedback"
-                     th:if="${#fields.hasErrors('draftFileUrl')}"
-                     th:errors="*{draftFileUrl}">
-                    Помилка посилання
+                     th:if="${draftError != null}"
+                     th:text="${draftError}">
+                    Помилка файлу
                 </div>
             </div>
 

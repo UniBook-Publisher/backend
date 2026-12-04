@@ -1,9 +1,11 @@
 package com.unibook.publisher.production.service;
 
 import com.unibook.publisher.common.enums.UserRole;
+import com.unibook.publisher.common.event.RevisionAddedEvent;
 import com.unibook.publisher.common.event.ThreadMessageAddedEvent;
 import com.unibook.publisher.common.event.ThreadOpenedEvent;
 import com.unibook.publisher.common.exception.business.EmptyRevisionTextException;
+import com.unibook.publisher.common.exception.business.FileUploadException;
 import com.unibook.publisher.common.exception.business.InvalidQuoteException;
 import com.unibook.publisher.common.exception.business.InvalidQuotePositionException;
 import com.unibook.publisher.common.exception.business.ThreadNotASuggestionException;
@@ -13,6 +15,7 @@ import com.unibook.publisher.common.exception.notfound.ThreadNotFoundException;
 import com.unibook.publisher.common.exception.security.ForbiddenActionException;
 import com.unibook.publisher.common.exception.state.InvalidStateTransitionException;
 import com.unibook.publisher.common.exception.storage.FileReadException;
+import com.unibook.publisher.common.exception.storage.FileStorageException;
 import com.unibook.publisher.common.logging.AppLogger;
 import com.unibook.publisher.common.security.AuthenticatedUser;
 import com.unibook.publisher.identity.api.UserLookupService;
@@ -26,21 +29,25 @@ import com.unibook.publisher.production.enums.ManuscriptStatus;
 import com.unibook.publisher.production.enums.SuggestionStatus;
 import com.unibook.publisher.production.enums.ThreadStatus;
 import com.unibook.publisher.production.repository.*;
+import com.unibook.publisher.storage.FileStorageService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 
 import static com.unibook.publisher.testutil.TestUsers.asUser;
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -66,6 +73,9 @@ public class FeedbackThreadServiceImplTest {
 
     @Mock
     private UserLookupService userLookupService;
+
+    @Mock
+    private FileStorageService fileStorageService;
 
     @Mock
     private ApplicationEventPublisher publisher;
@@ -362,26 +372,277 @@ public class FeedbackThreadServiceImplTest {
                 () -> threadService.addMessage(threadId, randomUserUser, request));
     }
 
+    private static final String CHAPTER_TEXT = "Ніч була темною. Над полем віяв тихий вітер, і десь гавкав собака.";
+    private static final String QUOTE = "тихий вітер";
+
+    private FeedbackThread quotedSuggestion(UUID threadId, UUID editorId, int from) {
+        FeedbackThread thread = new FeedbackThread(editorId, "легкий вітер", UUID.randomUUID(), QUOTE, from, from + QUOTE.length());
+        thread.setId(threadId);
+        return thread;
+    }
+
+    private Revision chapterRevision(int versionNumber, String fileUrl) {
+        Revision revision = new Revision(versionNumber, fileUrl, UUID.randomUUID(), Instant.now());
+        revision.setRevisionId(UUID.randomUUID());
+        return revision;
+    }
+
     @Test
-    @DisplayName("Успішне прийняття пропозиції автором рукопису")
-    void acceptSuggestion_Success() {
+    @DisplayName("Прийняття пропозиції створює нову ревізію з заміненим фрагментом та закриває тред")
+    void acceptSuggestion_Success_CreatesNewRevisionAndResolvesThread() throws IOException {
         UUID threadId = UUID.randomUUID();
         UUID chapterId = UUID.randomUUID();
         UUID manuscriptId = UUID.randomUUID();
         UUID authorId = UUID.randomUUID();
-        FeedbackThread thread = thread(threadId, UUID.randomUUID(), ThreadStatus.OPEN, "новий текст", SuggestionStatus.PENDING);
+        UUID editorId = UUID.randomUUID();
+        FeedbackThread thread = quotedSuggestion(threadId, editorId, CHAPTER_TEXT.indexOf(QUOTE));
         Manuscript manuscript = new Manuscript(manuscriptId, "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
         Chapter chapter = chapter(chapterId, manuscript);
         chapter.addThread(thread);
+        Revision latest = chapterRevision(2, "unibook/rev-v2.txt");
 
         when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId)).thenReturn(Optional.of(latest));
+        when(revisionTextReader.readText("unibook/rev-v2.txt")).thenReturn(CHAPTER_TEXT);
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/rev-v3.txt");
+        when(revisionRepository.save(any(Revision.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(threadRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(userLookupService.findAllByIds(any())).thenReturn(Collections.emptyMap());
 
         ThreadResponse response = threadService.acceptSuggestion(threadId, asUser(authorId));
 
         assertEquals(SuggestionStatus.ACCEPTED, response.suggestionStatus());
-        verify(threadRepository, times(1)).save(any());
+        assertEquals(ThreadStatus.RESOLVED, response.status());
+
+        ArgumentCaptor<String> pathCaptor = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<InputStream> contentCaptor = ArgumentCaptor.forClass(InputStream.class);
+        verify(fileStorageService).put(pathCaptor.capture(), contentCaptor.capture(), anyLong(), eq("text/plain"));
+        assertTrue(pathCaptor.getValue().startsWith(authorId + "/" + manuscriptId + "/chapters/" + chapterId + "/revisions/"));
+        assertTrue(pathCaptor.getValue().endsWith(".txt"));
+        assertEquals(CHAPTER_TEXT.replace(QUOTE, "легкий вітер"),
+                new String(contentCaptor.getValue().readAllBytes(), StandardCharsets.UTF_8));
+
+        ArgumentCaptor<Revision> revisionCaptor = ArgumentCaptor.forClass(Revision.class);
+        verify(revisionRepository).save(revisionCaptor.capture());
+        assertEquals(3, revisionCaptor.getValue().getVersionNumber());
+        assertEquals("unibook/rev-v3.txt", revisionCaptor.getValue().getFileUrl());
+        assertEquals(authorId, revisionCaptor.getValue().getUploadedByUserId());
+        assertEquals(chapterId, revisionCaptor.getValue().getChapterId());
+
+        ArgumentCaptor<RevisionAddedEvent> eventCaptor = ArgumentCaptor.forClass(RevisionAddedEvent.class);
+        verify(publisher).publishEvent(eventCaptor.capture());
+        assertEquals(editorId, eventCaptor.getValue().recipientId());
+        verify(fileStorageService, never()).delete(any());
+    }
+
+    @Test
+    @DisplayName("Якщо позиції цитати зсунулись у новій версії - фрагмент шукається за текстом")
+    void acceptSuggestion_ShiftedPositions_FindsQuoteByText() throws IOException {
+        UUID threadId = UUID.randomUUID();
+        UUID chapterId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = quotedSuggestion(threadId, UUID.randomUUID(), 0);
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+        Chapter chapter = chapter(chapterId, manuscript);
+        chapter.addThread(thread);
+        Revision latest = chapterRevision(1, "unibook/rev-v1.md");
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId)).thenReturn(Optional.of(latest));
+        when(revisionTextReader.readText("unibook/rev-v1.md")).thenReturn(CHAPTER_TEXT);
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/rev-v2.md");
+        when(revisionRepository.save(any(Revision.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(threadRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(userLookupService.findAllByIds(any())).thenReturn(Collections.emptyMap());
+
+        threadService.acceptSuggestion(threadId, asUser(authorId));
+
+        ArgumentCaptor<InputStream> contentCaptor = ArgumentCaptor.forClass(InputStream.class);
+        verify(fileStorageService).put(endsWith(".md"), contentCaptor.capture(), anyLong(), eq("text/markdown"));
+        assertEquals(CHAPTER_TEXT.replace(QUOTE, "легкий вітер"),
+                new String(contentCaptor.getValue().readAllBytes(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("Помилка прийняття, якщо цитованого фрагмента немає в останній версії розділу")
+    void acceptSuggestion_QuoteMissingInLatestRevision_ThrowsInvalidQuote() {
+        UUID threadId = UUID.randomUUID();
+        UUID chapterId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = quotedSuggestion(threadId, UUID.randomUUID(), 5);
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+        Chapter chapter = chapter(chapterId, manuscript);
+        chapter.addThread(thread);
+        Revision latest = chapterRevision(4, "unibook/rev-v4.txt");
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId)).thenReturn(Optional.of(latest));
+        when(revisionTextReader.readText("unibook/rev-v4.txt")).thenReturn("Зовсім інший текст розділу.");
+
+        AuthenticatedUser authorUser = asUser(authorId);
+        assertThrows(InvalidQuoteException.class, () -> threadService.acceptSuggestion(threadId, authorUser));
+        verifyNoInteractions(fileStorageService);
+        verify(threadRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Помилка прийняття, якщо пропозиція не містить цитати")
+    void acceptSuggestion_WithoutQuote_ThrowsInvalidQuotePosition() {
+        UUID threadId = UUID.randomUUID();
+        UUID chapterId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = thread(threadId, UUID.randomUUID(), ThreadStatus.OPEN, "новий текст", SuggestionStatus.PENDING);
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+        Chapter chapter = chapter(chapterId, manuscript);
+        chapter.addThread(thread);
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId))
+                .thenReturn(Optional.of(chapterRevision(1, "unibook/rev-v1.txt")));
+        when(revisionTextReader.readText("unibook/rev-v1.txt")).thenReturn(CHAPTER_TEXT);
+
+        AuthenticatedUser authorUser = asUser(authorId);
+        assertThrows(InvalidQuotePositionException.class, () -> threadService.acceptSuggestion(threadId, authorUser));
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    @DisplayName("Помилка прийняття, якщо цитата пропозиції порожня")
+    void acceptSuggestion_EmptyQuote_ThrowsInvalidQuotePosition() {
+        UUID threadId = UUID.randomUUID();
+        UUID chapterId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = new FeedbackThread(UUID.randomUUID(), "легкий вітер", UUID.randomUUID(), "", 0, 0);
+        thread.setId(threadId);
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+        chapter(chapterId, manuscript).addThread(thread);
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId))
+                .thenReturn(Optional.of(chapterRevision(1, "unibook/rev-v1.txt")));
+        when(revisionTextReader.readText("unibook/rev-v1.txt")).thenReturn(CHAPTER_TEXT);
+
+        AuthenticatedUser authorUser = asUser(authorId);
+        assertThrows(InvalidQuotePositionException.class, () -> threadService.acceptSuggestion(threadId, authorUser));
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    @DisplayName("Помилка прийняття, якщо рукопис не в статусі IN_PROGRESS")
+    void acceptSuggestion_ManuscriptNotInProgress_ThrowsInvalidState() {
+        UUID threadId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = quotedSuggestion(threadId, UUID.randomUUID(), CHAPTER_TEXT.indexOf(QUOTE));
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.TEXT_APPROVED, Set.of(), "Анотація", "url", Instant.now());
+        Chapter chapter = chapter(UUID.randomUUID(), manuscript);
+        chapter.addThread(thread);
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+
+        AuthenticatedUser authorUser = asUser(authorId);
+        assertThrows(InvalidStateTransitionException.class, () -> threadService.acceptSuggestion(threadId, authorUser));
+        verifyNoInteractions(revisionRepository, revisionTextReader, fileStorageService);
+        assertEquals(SuggestionStatus.PENDING, thread.getSuggestionStatus());
+    }
+
+    @Test
+    @DisplayName("Помилка прийняття, якщо в розділі немає жодної ревізії")
+    void acceptSuggestion_NoRevisions_ThrowsEmptyRevisionText() {
+        UUID threadId = UUID.randomUUID();
+        UUID chapterId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = quotedSuggestion(threadId, UUID.randomUUID(), 0);
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+        Chapter chapter = chapter(chapterId, manuscript);
+        chapter.addThread(thread);
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId)).thenReturn(Optional.empty());
+
+        AuthenticatedUser authorUser = asUser(authorId);
+        assertThrows(EmptyRevisionTextException.class, () -> threadService.acceptSuggestion(threadId, authorUser));
+        verifyNoInteractions(fileStorageService);
+    }
+
+    @Test
+    @DisplayName("Якщо збереження ревізії падає - завантажений файл видаляється зі сховища")
+    void acceptSuggestion_SaveFails_DeletesUploadedFile() {
+        UUID threadId = UUID.randomUUID();
+        UUID chapterId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = quotedSuggestion(threadId, UUID.randomUUID(), CHAPTER_TEXT.indexOf(QUOTE));
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+        Chapter chapter = chapter(chapterId, manuscript);
+        chapter.addThread(thread);
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId))
+                .thenReturn(Optional.of(chapterRevision(1, "unibook/rev-v1.txt")));
+        when(revisionTextReader.readText("unibook/rev-v1.txt")).thenReturn(CHAPTER_TEXT);
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/rev-v2.txt");
+        when(revisionRepository.save(any(Revision.class))).thenThrow(new IllegalStateException("db down"));
+
+        AuthenticatedUser authorUser = asUser(authorId);
+        assertThrows(FileUploadException.class, () -> threadService.acceptSuggestion(threadId, authorUser));
+        verify(fileStorageService).delete("unibook/rev-v2.txt");
+        verify(publisher, never()).publishEvent(any());
+    }
+
+    @Test
+    @DisplayName("Некоректні або відсутні позиції цитати - фрагмент шукається за текстом")
+    void acceptSuggestion_InvalidPositions_FallsBackToTextSearch() throws IOException {
+        Integer[][] positions = {{null, 10}, {0, null}, {-1, 5}, {7, 7}, {0, CHAPTER_TEXT.length() + 1}};
+
+        for (Integer[] range : positions) {
+            reset(threadRepository, revisionRepository, revisionTextReader, fileStorageService, userLookupService, publisher);
+            UUID threadId = UUID.randomUUID();
+            UUID chapterId = UUID.randomUUID();
+            UUID authorId = UUID.randomUUID();
+            FeedbackThread thread = new FeedbackThread(UUID.randomUUID(), "легкий вітер", UUID.randomUUID(), QUOTE, range[0], range[1]);
+            thread.setId(threadId);
+            Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+            chapter(chapterId, manuscript).addThread(thread);
+
+            when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+            when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId))
+                    .thenReturn(Optional.of(chapterRevision(1, "unibook/rev-v1.txt")));
+            when(revisionTextReader.readText("unibook/rev-v1.txt")).thenReturn(CHAPTER_TEXT);
+            when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/rev-v2.txt");
+            when(revisionRepository.save(any(Revision.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            when(threadRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+            when(userLookupService.findAllByIds(any())).thenReturn(Collections.emptyMap());
+
+            threadService.acceptSuggestion(threadId, asUser(authorId));
+
+            ArgumentCaptor<InputStream> contentCaptor = ArgumentCaptor.forClass(InputStream.class);
+            verify(fileStorageService).put(anyString(), contentCaptor.capture(), anyLong(), anyString());
+            assertEquals(CHAPTER_TEXT.replace(QUOTE, "легкий вітер"),
+                    new String(contentCaptor.getValue().readAllBytes(), StandardCharsets.UTF_8),
+                    "positions " + Arrays.toString(range));
+        }
+    }
+
+    @Test
+    @DisplayName("Помилка видалення файлу під час відкату логується, а користувач отримує FileUploadException")
+    void acceptSuggestion_SaveFailsAndCleanupFails_ThrowsFileUploadException() {
+        UUID threadId = UUID.randomUUID();
+        UUID chapterId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        FeedbackThread thread = quotedSuggestion(threadId, UUID.randomUUID(), CHAPTER_TEXT.indexOf(QUOTE));
+        Manuscript manuscript = new Manuscript(UUID.randomUUID(), "Дюна", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url", Instant.now());
+        chapter(chapterId, manuscript).addThread(thread);
+
+        when(threadRepository.findById(threadId)).thenReturn(Optional.of(thread));
+        when(revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapterId))
+                .thenReturn(Optional.of(chapterRevision(1, "unibook/rev-v1.txt")));
+        when(revisionTextReader.readText("unibook/rev-v1.txt")).thenReturn(CHAPTER_TEXT);
+        when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/rev-v2.txt");
+        when(revisionRepository.save(any(Revision.class))).thenThrow(new IllegalStateException("db down"));
+        doThrow(new FileStorageException("unibook/rev-v2.txt")).when(fileStorageService).delete("unibook/rev-v2.txt");
+
+        AuthenticatedUser authorUser = asUser(authorId);
+        assertThrows(FileUploadException.class, () -> threadService.acceptSuggestion(threadId, authorUser));
+        verify(logger).warn(anyString(), eq("unibook/rev-v2.txt"), any(FileStorageException.class));
     }
 
     @Test
@@ -453,7 +714,9 @@ public class FeedbackThreadServiceImplTest {
         ThreadResponse response = threadService.rejectSuggestion(threadId, asUser(authorId));
 
         assertEquals(SuggestionStatus.REJECTED, response.suggestionStatus());
+        assertEquals(ThreadStatus.RESOLVED, response.status());
         verify(threadRepository, times(1)).save(any());
+        verifyNoInteractions(revisionRepository, revisionTextReader, fileStorageService);
     }
 
     @Test

@@ -20,9 +20,12 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.net.URI;
+
+import static org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE;
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -42,16 +45,17 @@ public class AuthController {
         this.cookieSecure = cookieSecure;
     }
 
-    @PostMapping("/register")
-    @Operation(summary = "Register a new author", description = "Creates a user with the AUTHOR role and a profile. The Location header points to the new user's profile")
+    @PostMapping(value = "/register", consumes = MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "Register a new author", description = "Creates a user with the AUTHOR role and a profile. Accepts JSON part 'data' and an optional image part 'avatar' (.jpg, .png, .webp, up to 2 MB). The Location header points to the new user's profile")
     @ApiResponse(responseCode = "201", description = "User successfully registered")
-    @ApiResponse(responseCode = "400", description = "Request validation error", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
+    @ApiResponse(responseCode = "400", description = "Request validation error or invalid avatar file", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     @ApiResponse(responseCode = "409", description = "A user with this email already exists", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     public ResponseEntity<AuthResponse> register(
-            @RequestBody @Valid RegisterRequest request,
+            @RequestPart("data") @Valid RegisterRequest request,
+            @RequestPart(value = "avatar", required = false) MultipartFile avatar,
             HttpServletResponse httpResponse
     ) {
-        AuthResult result = userService.register(request);
+        AuthResult result = userService.register(request, avatar);
         setRefreshTokenCookie(httpResponse, result.refreshToken());
 
         URI location = ServletUriComponentsBuilder

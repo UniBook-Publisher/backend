@@ -116,6 +116,6 @@ class AuditIntegrationTest {
     }
 
     private static StaffRequest staffRequest(String email) {
-        return new StaffRequest(email, PASSWORD, UserRole.EDITOR, "Audit Editor", null, null, null);
+        return new StaffRequest(email, PASSWORD, UserRole.EDITOR, "Audit Editor", null, null);
     }
 }

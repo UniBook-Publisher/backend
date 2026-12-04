@@ -3,8 +3,8 @@ package com.unibook.publisher.identity.service;
 import com.unibook.publisher.common.audit.AuditAction;
 import com.unibook.publisher.common.enums.UserRole;
 import com.unibook.publisher.common.exception.conflict.EmailAlreadyExistsException;
+import com.unibook.publisher.common.exception.notfound.AvatarNotFoundException;
 import com.unibook.publisher.common.exception.notfound.UserNotFoundException;
-import com.unibook.publisher.common.exception.security.ForbiddenActionException;
 import com.unibook.publisher.common.exception.security.InvalidCredentialsException;
 import com.unibook.publisher.common.security.AuthenticatedUser;
 import com.unibook.publisher.common.security.jwt.JwtService;
@@ -14,6 +14,7 @@ import com.unibook.publisher.identity.entity.UserProfile;
 import com.unibook.publisher.identity.entity.request.*;
 import com.unibook.publisher.identity.entity.response.AuthResponse;
 import com.unibook.publisher.identity.entity.response.AuthResult;
+import com.unibook.publisher.identity.entity.response.AvatarContent;
 import com.unibook.publisher.identity.entity.response.CurrentUserResponse;
 import com.unibook.publisher.identity.entity.response.UserResponse;
 import com.unibook.publisher.identity.repository.RefreshTokenRepository;
@@ -24,6 +25,7 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Instant;
 import java.util.List;
@@ -37,24 +39,31 @@ public class UserServiceImpl implements UserService {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final RefreshTokenRepository refreshTokenRepository;
+    private final AvatarStorageService avatarStorageService;
 
     public UserServiceImpl(
             UserRepository userRepository,
             UserDetailsService userDetailsService,
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
-            RefreshTokenRepository refreshTokenRepository
+            RefreshTokenRepository refreshTokenRepository,
+            AvatarStorageService avatarStorageService
     ) {
         this.userRepository = userRepository;
         this.userDetailsService = userDetailsService;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.refreshTokenRepository = refreshTokenRepository;
+        this.avatarStorageService = avatarStorageService;
     }
 
     @Override
     @Transactional
-    public AuthResult register(RegisterRequest request) {
+    public AuthResult register(RegisterRequest request, MultipartFile avatar) {
+        boolean hasAvatar = avatar != null && !avatar.isEmpty();
+        if (hasAvatar)
+            avatarStorageService.validate(avatar);
+
         if (userRepository.existsByEmail(request.email()))
             throw new EmailAlreadyExistsException(request.email());
 
@@ -66,14 +75,24 @@ public class UserServiceImpl implements UserService {
         UserProfile profile = new UserProfile();
         profile.setDisplayName(request.displayName());
         profile.setBio(request.bio());
-        profile.setAvatarUrl(request.avatarUrl());
         profile.setPreferredLocale(request.preferredLocale());
 
         user.setProfile(profile);
 
-        User savedUser = userRepository.save(user);
+        User savedUser = userRepository.saveAndFlush(user);
+        if (!hasAvatar)
+            return toAuthResult(savedUser);
 
-        return toAuthResult(savedUser);
+        // Якщо завантаження у MinIO впаде, виняток відкотить транзакцію і користувач не буде створений
+        String avatarKey = avatarStorageService.upload(savedUser.getId(), avatar);
+        try {
+            savedUser.getProfile().setAvatarKey(avatarKey);
+            savedUser = userRepository.saveAndFlush(savedUser);
+            return toAuthResult(savedUser);
+        } catch (RuntimeException e) {
+            avatarStorageService.deleteQuietly(avatarKey);
+            throw e;
+        }
     }
 
     @Override
@@ -155,23 +174,49 @@ public class UserServiceImpl implements UserService {
     @Override
     @Transactional
     @AuditAction("UPDATE_USER_PROFILE")
-    public UserResponse updateUserProfile(UUID profileUserId, AuthenticatedUser currentUser, UserProfileUpdateRequest request) {
-        if (!currentUser.id().equals(profileUserId))
-            throw new ForbiddenActionException("Користувач має право редагувати тільки свій профіль");
+    public UserResponse updateUserProfile(AuthenticatedUser currentUser, UserProfileUpdateRequest request, MultipartFile avatar) {
+        UUID userId = currentUser.id();
 
-        User user = userRepository.findByIdWithProfile(profileUserId)
-                .orElseThrow(() -> new UserNotFoundException(profileUserId));
+        boolean hasAvatar = avatar != null && !avatar.isEmpty();
+        if (hasAvatar)
+            avatarStorageService.validate(avatar);
+
+        User user = userRepository.findByIdWithProfile(userId)
+                .orElseThrow(() -> new UserNotFoundException(userId));
 
         UserProfile profile = user.getProfile();
+        String oldAvatarKey = profile.getAvatarKey();
+        String newAvatarKey = hasAvatar ? avatarStorageService.upload(userId, avatar) : null;
 
-        profile.setDisplayName(request.displayName());
-        profile.setBio(request.bio());
-        profile.setAvatarUrl(request.avatarUrl());
-        profile.setPreferredLocale(request.preferredLocale());
+        try {
+            profile.setDisplayName(request.displayName());
+            profile.setBio(request.bio());
+            profile.setPreferredLocale(request.preferredLocale());
+            if (newAvatarKey != null)
+                profile.setAvatarKey(newAvatarKey);
 
-        User savedUser = userRepository.save(user);
+            User savedUser = userRepository.saveAndFlush(user);
 
-        return UserResponse.from(savedUser);
+            if (newAvatarKey != null)
+                avatarStorageService.deleteAfterCommit(oldAvatarKey);
+
+            return UserResponse.from(savedUser);
+        } catch (RuntimeException e) {
+            avatarStorageService.deleteQuietly(newAvatarKey);
+            throw e;
+        }
+    }
+
+    @Override
+    public AvatarContent getAvatar(UUID userId) {
+        User user = userRepository.findByIdWithProfile(userId)
+                .orElseThrow(() -> new UserNotFoundException(userId));
+
+        String avatarKey = user.getProfile().getAvatarKey();
+        if (avatarKey == null)
+            throw new AvatarNotFoundException(userId);
+
+        return avatarStorageService.load(avatarKey);
     }
 
     @Override
@@ -190,7 +235,6 @@ public class UserServiceImpl implements UserService {
         UserProfile profile = new UserProfile();
         profile.setDisplayName(request.displayName());
         profile.setBio(request.bio());
-        profile.setAvatarUrl(request.avatarUrl());
         profile.setPreferredLocale(request.preferredLocale());
 
         user.setProfile(profile);
