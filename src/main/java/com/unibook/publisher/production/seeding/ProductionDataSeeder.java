@@ -7,13 +7,18 @@ import com.unibook.publisher.production.enums.ManuscriptStatus;
 import com.unibook.publisher.production.repository.GenreRepository;
 import com.unibook.publisher.production.repository.ManuscriptRepository;
 import com.unibook.publisher.production.repository.TeamAssignmentRepository;
+import com.unibook.publisher.storage.FileStorageService;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Set;
@@ -28,13 +33,15 @@ public class ProductionDataSeeder implements ApplicationRunner {
     private final ManuscriptRepository manuscriptRepository;
     private final TeamAssignmentRepository teamAssignmentRepository;
     private final JdbcTemplate jdbcTemplate;
+    private final FileStorageService fileStorageService;
 
-    public ProductionDataSeeder(AppLogger logger, GenreRepository genreRepository, ManuscriptRepository manuscriptRepository, TeamAssignmentRepository teamAssignmentRepository, JdbcTemplate jdbcTemplate) {
+    public ProductionDataSeeder(AppLogger logger, GenreRepository genreRepository, ManuscriptRepository manuscriptRepository, TeamAssignmentRepository teamAssignmentRepository, JdbcTemplate jdbcTemplate, FileStorageService fileStorageService) {
         this.logger = logger;
         this.genreRepository = genreRepository;
         this.manuscriptRepository = manuscriptRepository;
         this.teamAssignmentRepository = teamAssignmentRepository;
         this.jdbcTemplate = jdbcTemplate;
+        this.fileStorageService = fileStorageService;
     }
 
     @Override
@@ -65,7 +72,6 @@ public class ProductionDataSeeder implements ApplicationRunner {
                 ManuscriptStatus.SUBMITTED,
                 Set.of(SeedConstants.GENRE_FANTASY_ID, SeedConstants.GENRE_FICTION_ID),
                 "SUBMITTED проєкт анотація",
-                "https://localhost:8080/drafts/submitted.pdf",
                 Instant.now()
         );
 
@@ -76,7 +82,6 @@ public class ProductionDataSeeder implements ApplicationRunner {
                 ManuscriptStatus.IN_PROGRESS,
                 Set.of(SeedConstants.GENRE_FANTASY_ID, SeedConstants.GENRE_THRILLER_ID),
                 "IN_PROGRESS проєкт анотація",
-                "https://localhost:8080/drafts/in-progress.pdf",
                 Instant.now()
         );
 
@@ -87,7 +92,6 @@ public class ProductionDataSeeder implements ApplicationRunner {
                 ManuscriptStatus.TEXT_APPROVED,
                 Set.of(SeedConstants.GENRE_FANTASY_ID, SeedConstants.GENRE_FICTION_ID),
                 "TEXT_APPROVED проєкт анотація",
-                "https://localhost:8080/drafts/text-approved.pdf",
                 Instant.now()
         );
 
@@ -98,7 +102,6 @@ public class ProductionDataSeeder implements ApplicationRunner {
                 ManuscriptStatus.IN_DESIGN,
                 Set.of(SeedConstants.GENRE_FANTASY_ID),
                 "IN_DESIGN проєкт анотація",
-                "https://localhost:8080/drafts/in-design.pdf",
                 Instant.now()
         );
 
@@ -109,7 +112,6 @@ public class ProductionDataSeeder implements ApplicationRunner {
                 ManuscriptStatus.REJECTED,
                 Set.of(SeedConstants.GENRE_FICTION_ID),
                 "REJECTED проєкт анотація",
-                "https://localhost:8080/drafts/rejected.pdf",
                 Instant.now()
         );
 
@@ -120,7 +122,6 @@ public class ProductionDataSeeder implements ApplicationRunner {
                 ManuscriptStatus.PUBLISHED,
                 Set.of(SeedConstants.GENRE_MYSTERY_ID, SeedConstants.GENRE_THRILLER_ID),
                 "PUBLISHED проєкт анотація",
-                "https://localhost:8080/drafts/published.pdf",
                 Instant.now()
         );
 
@@ -131,7 +132,6 @@ public class ProductionDataSeeder implements ApplicationRunner {
                 ManuscriptStatus.POSTPONED,
                 Set.of(SeedConstants.GENRE_HISTORICAL_FICTION_ID),
                 "PUBLISHED проєкт анотація",
-                "https://localhost:8080/drafts/postponed.pdf",
                 Instant.now()
         );
 
@@ -162,7 +162,8 @@ public class ProductionDataSeeder implements ApplicationRunner {
         );
     }
 
-    private void createManuscript(UUID manuscriptId, String title, UUID authorId, ManuscriptStatus status, Set<UUID> genreIds, String annotation, String draftFileUrl, Instant submittedAt) {
+    private void createManuscript(UUID manuscriptId, String title, UUID authorId, ManuscriptStatus status, Set<UUID> genreIds, String annotation, Instant submittedAt) {
+        String draftFileUrl = uploadDraft(authorId, manuscriptId);
         jdbcTemplate.update(
                 "INSERT INTO manuscripts (manuscript_id, title, author_id, status, annotation, draft_file_url, submitted_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 manuscriptId, title, authorId, status.name(), annotation, draftFileUrl, Timestamp.from(submittedAt)
@@ -175,6 +176,16 @@ public class ProductionDataSeeder implements ApplicationRunner {
                         manuscriptId, genreId
                 );
             }
+        }
+    }
+
+    private String uploadDraft(UUID authorId, UUID manuscriptId) {
+        ClassPathResource resource = new ClassPathResource("seed/drafts/draft.pdf");
+        String path = String.format("%s/%s/drafts/draft.pdf", authorId, manuscriptId);
+        try (InputStream stream = resource.getInputStream()) {
+            return fileStorageService.put(path, stream, resource.contentLength(), "application/pdf");
+        } catch (IOException e) {
+            throw new UncheckedIOException("Не вдалося прочитати демо-файл " + resource.getPath(), e);
         }
     }
 

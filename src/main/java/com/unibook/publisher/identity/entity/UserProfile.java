@@ -27,8 +27,8 @@ public class UserProfile implements Serializable {
     @Column(length = 1000)
     private String bio;
 
-    @Column(name = "avatar_url", length = 2048)
-    private String avatarUrl;
+    @Column(name = "avatar_key", length = 1024)
+    private String avatarKey;
 
     @Column(name = "preferred_locale", length = 16)
     private String preferredLocale;
@@ -36,4 +36,12 @@ public class UserProfile implements Serializable {
     @OneToOne
     @JoinColumn(name = "user_id", referencedColumnName = "id", unique = true, nullable = false)
     private User user;
+
+    // Публічне посилання на аватарку, яке віддає GET /api/v1/users/{id}/avatar
+    public String getAvatarUrl() {
+        if (avatarKey == null || user == null || user.getId() == null)
+            return null;
+
+        return "/api/v1/users/" + user.getId() + "/avatar";
+    }
 }

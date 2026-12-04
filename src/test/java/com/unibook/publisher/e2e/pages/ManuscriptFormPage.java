@@ -3,6 +3,9 @@ package com.unibook.publisher.e2e.pages;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import com.microsoft.playwright.options.AriaRole;
+import com.microsoft.playwright.options.FilePayload;
+
+import java.nio.charset.StandardCharsets;
 
 public class ManuscriptFormPage {
 
@@ -24,8 +27,8 @@ public class ManuscriptFormPage {
         return page.locator("#annotation");
     }
 
-    public Locator draftFileUrlField() {
-        return page.locator("#draftFileUrl");
+    public Locator draftFileField() {
+        return page.locator("#draft");
     }
 
     public Locator submitButton() {
@@ -50,8 +53,8 @@ public class ManuscriptFormPage {
         return this;
     }
 
-    public ManuscriptFormPage fillDraftFileUrl(String draftFileUrl) {
-        draftFileUrlField().fill(draftFileUrl);
+    public ManuscriptFormPage attachDraft(String fileName, String content) {
+        draftFileField().setInputFiles(new FilePayload(fileName, "text/plain", content.getBytes(StandardCharsets.UTF_8)));
         return this;
     }
 

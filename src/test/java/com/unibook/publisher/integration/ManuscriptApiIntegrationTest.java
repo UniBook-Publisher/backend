@@ -7,7 +7,9 @@ import com.unibook.publisher.production.entity.response.ManuscriptResponse;
 import com.unibook.publisher.production.enums.ManuscriptStatus;
 import com.unibook.publisher.support.IntegrationTest;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockMultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.util.UUID;
 
@@ -33,6 +35,7 @@ class ManuscriptApiIntegrationTest extends ApiIntegrationTestSupport {
         assertThat(created.authorId()).isEqualTo(AUTHOR_ID);
         assertThat(created.status()).isEqualTo(ManuscriptStatus.SUBMITTED);
         assertThat(created.genres()).extracting(GenreResponse::genreId).containsExactly(genreId);
+        assertThat(created.draftFileUrl()).startsWith(AUTHOR_ID + "/" + manuscriptId + "/drafts/").endsWith(".txt");
 
         assertThat(dbString("select title from manuscripts where manuscript_id = ?", manuscriptId))
                 .isEqualTo(title);
@@ -83,20 +86,26 @@ class ManuscriptApiIntegrationTest extends ApiIntegrationTestSupport {
 
         String updatedTitle = "IT Manuscript Updated " + UUID.randomUUID();
         String updatedAnnotation = "Updated annotation from the integration test";
-        String updatedDraftUrl = "https://storage.example.com/drafts/updated-" + UUID.randomUUID() + ".docx";
+        String oldDraftUrl = dbString("select draft_file_url from manuscripts where manuscript_id = ?", manuscriptId);
+        MockMultipartFile newDraft = new MockMultipartFile(
+                "draft", "draft-v2.md", "text/markdown", "# Updated draft".getBytes(StandardCharsets.UTF_8));
 
         ManuscriptResponse updated = updateManuscript(
                 author,
                 manuscriptId,
                 updatedTitle,
                 updatedAnnotation,
-                updatedDraftUrl,
+                newDraft,
                 Set.of(firstGenreId, secondGenreId)
         );
+        String updatedDraftUrl = updated.draftFileUrl();
 
         assertThat(updated.title()).isEqualTo(updatedTitle);
         assertThat(updated.annotation()).isEqualTo(updatedAnnotation);
-        assertThat(updated.draftFileUrl()).isEqualTo(updatedDraftUrl);
+        assertThat(updatedDraftUrl)
+                .isNotEqualTo(oldDraftUrl)
+                .startsWith(AUTHOR_ID + "/" + manuscriptId + "/drafts/")
+                .endsWith(".md");
         assertThat(updated.genres()).extracting(GenreResponse::genreId)
                 .containsExactlyInAnyOrder(firstGenreId, secondGenreId);
 

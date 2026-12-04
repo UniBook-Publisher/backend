@@ -4,16 +4,21 @@ import com.unibook.publisher.common.enums.UserRole;
 import com.unibook.publisher.common.logging.AppLogger;
 import com.unibook.publisher.common.seeding.SeedConstants;
 import com.unibook.publisher.identity.repository.UserRepository;
+import com.unibook.publisher.storage.FileStorageService;
 import org.jspecify.annotations.NonNull;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.util.UUID;
 
 @Component
@@ -30,17 +35,20 @@ public class IdentityDataSeeder implements ApplicationRunner {
     private final UserRepository userRepository;
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
+    private final FileStorageService fileStorageService;
 
     public IdentityDataSeeder(
             AppLogger logger,
             UserRepository userRepository,
             JdbcTemplate jdbcTemplate,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            FileStorageService fileStorageService
     ) {
         this.logger = logger;
         this.userRepository = userRepository;
         this.jdbcTemplate = jdbcTemplate;
         this.passwordEncoder = passwordEncoder;
+        this.fileStorageService = fileStorageService;
     }
 
     @Override
@@ -66,7 +74,7 @@ public class IdentityDataSeeder implements ApplicationRunner {
                 UserRole.ADMIN,
                 "Модератор",
                 "Системний адміністратор платформи UniBook",
-                "https://api.dicebear.com/10.x/lorelei/svg?seed=admin",
+                "admin.png",
                 uaLocale
         );
 
@@ -77,7 +85,7 @@ public class IdentityDataSeeder implements ApplicationRunner {
                 UserRole.CHIEF_EDITOR,
                 "Головний редактор",
                 "Головний редактор видавництва, модерація нових рукописів",
-                "https://api.dicebear.com/10.x/lorelei/svg?seed=chief",
+                "chief-editor.png",
                 uaLocale
         );
 
@@ -88,7 +96,7 @@ public class IdentityDataSeeder implements ApplicationRunner {
                 UserRole.EDITOR,
                 "Редактор",
                 "Провідна літературна редакторка художньої прози",
-                "https://api.dicebear.com/10.x/lorelei/svg?seed=editor",
+                "editor.png",
                 uaLocale
         );
 
@@ -99,7 +107,7 @@ public class IdentityDataSeeder implements ApplicationRunner {
                 UserRole.DESIGNER,
                 "Дизайнер",
                 "Книжковий ілюстратор та концепт-художник обкладинок",
-                "https://api.dicebear.com/10.x/lorelei/svg?seed=designer",
+                "designer.png",
                 uaLocale
         );
 
@@ -110,7 +118,7 @@ public class IdentityDataSeeder implements ApplicationRunner {
                 UserRole.AUTHOR,
                 "Перший автор на платформі",
                 "Письменник наукової фантастики та космічних пригод",
-                "https://api.dicebear.com/10.x/lorelei/svg?seed=author1",
+                "author1.png",
                 uaLocale
         );
 
@@ -121,7 +129,7 @@ public class IdentityDataSeeder implements ApplicationRunner {
                 UserRole.AUTHOR,
                 "Second author on the platform",
                 "An author of urban and dark fantasy",
-                "https://api.dicebear.com/10.x/lorelei/svg?seed=author2",
+                "author2.png",
                 enLocale
         );
 
@@ -132,7 +140,7 @@ public class IdentityDataSeeder implements ApplicationRunner {
                 UserRole.ACCOUNTANT,
                 "Бухгалтер",
                 "",
-                "https://api.dicebear.com/10.x/lorelei/svg?seed=accountant",
+                "accountant.png",
                 uaLocale
         );
 
@@ -140,16 +148,27 @@ public class IdentityDataSeeder implements ApplicationRunner {
     }
 
     private void createUser(UUID id, String email, String pass, UserRole role,
-                            String name, String bio, String avatar, String locale) {
+                            String name, String bio, String avatarFile, String locale) {
         jdbcTemplate.update(
                 "INSERT INTO users (id, email, hashed_password, role) VALUES (?, ?, ?, ?)",
                 id, email, pass, role.name()
         );
 
+        String avatarKey = uploadAvatar(id, avatarFile);
+
         UUID profileId = UUID.randomUUID();
         jdbcTemplate.update(
-                "INSERT INTO user_profiles (id, user_id, display_name, bio, avatar_url, preferred_locale) VALUES (?, ?, ?, ?, ?, ?)",
-                profileId, id, name, bio, avatar, locale
+                "INSERT INTO user_profiles (id, user_id, display_name, bio, avatar_key, preferred_locale) VALUES (?, ?, ?, ?, ?, ?)",
+                profileId, id, name, bio, avatarKey, locale
         );
+    }
+
+    private String uploadAvatar(UUID userId, String avatarFile) {
+        ClassPathResource resource = new ClassPathResource("seed/avatars/" + avatarFile);
+        try (InputStream stream = resource.getInputStream()) {
+            return fileStorageService.put("avatars/" + userId + "/" + avatarFile, stream, resource.contentLength(), "image/png");
+        } catch (IOException e) {
+            throw new UncheckedIOException("Не вдалося прочитати демо-файл " + resource.getPath(), e);
+        }
     }
 }

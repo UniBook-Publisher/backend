@@ -2,9 +2,11 @@ package com.unibook.publisher.production.service;
 
 import com.unibook.publisher.common.enums.ThreadType;
 import com.unibook.publisher.common.enums.UserRole;
+import com.unibook.publisher.common.event.RevisionAddedEvent;
 import com.unibook.publisher.common.event.ThreadMessageAddedEvent;
 import com.unibook.publisher.common.event.ThreadOpenedEvent;
 import com.unibook.publisher.common.exception.business.EmptyRevisionTextException;
+import com.unibook.publisher.common.exception.business.FileUploadException;
 import com.unibook.publisher.common.exception.business.InvalidQuoteException;
 import com.unibook.publisher.common.exception.business.InvalidQuotePositionException;
 import com.unibook.publisher.common.exception.business.ThreadNotASuggestionException;
@@ -22,13 +24,17 @@ import com.unibook.publisher.production.entity.request.OpenThreadRequest;
 import com.unibook.publisher.production.entity.request.ThreadMessageRequest;
 import com.unibook.publisher.production.entity.response.ThreadMessageResponse;
 import com.unibook.publisher.production.entity.response.ThreadResponse;
+import com.unibook.publisher.production.enums.ManuscriptStatus;
 import com.unibook.publisher.production.enums.SuggestionStatus;
 import com.unibook.publisher.production.enums.ThreadStatus;
 import com.unibook.publisher.production.repository.*;
+import com.unibook.publisher.storage.FileStorageService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -43,6 +49,7 @@ public class FeedbackThreadServiceImpl implements FeedbackThreadService {
     private final TeamAssignmentRepository teamAssignmentRepository;
     private final UserLookupService userLookupService;
     private final RevisionTextReader revisionTextReader;
+    private final FileStorageService fileStorageService;
     private final ApplicationEventPublisher publisher;
     private final AppLogger logger;
 
@@ -54,6 +61,7 @@ public class FeedbackThreadServiceImpl implements FeedbackThreadService {
             TeamAssignmentRepository teamAssignmentRepository,
             UserLookupService userLookupService,
             RevisionTextReader revisionTextReader,
+            FileStorageService fileStorageService,
             ApplicationEventPublisher publisher,
             AppLogger logger
     ) {
@@ -64,6 +72,7 @@ public class FeedbackThreadServiceImpl implements FeedbackThreadService {
         this.teamAssignmentRepository = teamAssignmentRepository;
         this.userLookupService = userLookupService;
         this.revisionTextReader = revisionTextReader;
+        this.fileStorageService = fileStorageService;
         this.publisher = publisher;
         this.logger = logger;
     }
@@ -231,18 +240,100 @@ public class FeedbackThreadServiceImpl implements FeedbackThreadService {
             );
         }
 
-        SuggestionStatus oldStatus = thread.getSuggestionStatus();
-        thread.setSuggestionStatus(SuggestionStatus.ACCEPTED);
-        FeedbackThread updated = threadRepository.save(thread);
+        if (manuscript.getStatus() != ManuscriptStatus.IN_PROGRESS) {
+            throw new InvalidStateTransitionException(
+                    "Manuscript",
+                    manuscript.getManuscriptId(),
+                    manuscript.getStatus(),
+                    ManuscriptStatus.IN_PROGRESS,
+                    manuscript.getStatus().allowedTransitions()
+            );
+        }
 
-        logger.info(
-                "Updated suggestion status for thread {}: {} -> ACCEPTED by user {}",
-                threadId,
-                oldStatus,
-                userId
+        Chapter chapter = thread.getChapter();
+        Revision latest = revisionRepository.findTopByChapter_ChapterIdOrderByVersionNumberDesc(chapter.getChapterId())
+                .orElseThrow(EmptyRevisionTextException::new);
+
+        String updatedText = applySuggestion(revisionTextReader.readText(latest.getFileUrl()), thread);
+        String uploadedPath = uploadRevisionText(manuscript, chapter, latest, updatedText);
+
+        try {
+            Revision revision = new Revision(latest.getVersionNumber() + 1, uploadedPath, userId, Instant.now());
+            chapter.addRevision(revision);
+            Revision savedRevision = revisionRepository.save(revision);
+
+            SuggestionStatus oldStatus = thread.getSuggestionStatus();
+            thread.setSuggestionStatus(SuggestionStatus.ACCEPTED);
+            thread.setStatus(ThreadStatus.RESOLVED);
+            FeedbackThread updated = threadRepository.save(thread);
+
+            logger.info(
+                    "Updated suggestion status for thread {}: {} -> ACCEPTED by user {}, created revision {} version {}",
+                    threadId,
+                    oldStatus,
+                    userId,
+                    savedRevision.getRevisionId(),
+                    savedRevision.getVersionNumber()
+            );
+
+            publisher.publishEvent(new RevisionAddedEvent(
+                    manuscript.getManuscriptId(),
+                    manuscript.getTitle(),
+                    chapter.getChapterId(),
+                    savedRevision.getRevisionId(),
+                    userId,
+                    thread.getCreatedByUserId()
+            ));
+
+            return toThreadResponse(updated);
+        } catch (Exception e) {
+            try {
+                fileStorageService.delete(uploadedPath);
+            } catch (Exception cleanupException) {
+                logger.warn("Не вдалося видалити файл {} з MinIO під час відкату", uploadedPath, cleanupException);
+            }
+
+            throw new FileUploadException(
+                    "Не вдалося зберегти нову ревізію для розділу " + chapter.getChapterId(), e
+            );
+        }
+    }
+
+    // Позиції цитати рахуються від цільової ревізії, тому якщо текст відтоді змінився - шукаємо цитату в останній версії
+    private String applySuggestion(String text, FeedbackThread thread) {
+        String quote = thread.getQuotedText();
+        if (quote == null || quote.isEmpty())
+            throw new InvalidQuotePositionException();
+
+        Integer from = thread.getPositionFrom();
+        Integer to = thread.getPositionTo();
+        int start;
+        if (from != null && to != null && from >= 0 && from < to && to <= text.length()
+                && text.substring(from, to).equals(quote)) {
+            start = from;
+        } else {
+            start = text.indexOf(quote);
+        }
+
+        if (start < 0)
+            throw new InvalidQuoteException(quote);
+
+        return text.substring(0, start) + thread.getSuggestedText() + text.substring(start + quote.length());
+    }
+
+    private String uploadRevisionText(Manuscript manuscript, Chapter chapter, Revision latest, String text) {
+        String extension = latest.getFileUrl().toLowerCase().endsWith(".md") ? ".md" : ".txt";
+        String s3Path = String.format("%s/%s/chapters/%s/revisions/%s%s",
+                manuscript.getAuthorId(),
+                manuscript.getManuscriptId(),
+                chapter.getChapterId(),
+                UUID.randomUUID(),
+                extension
         );
 
-        return toThreadResponse(updated);
+        byte[] content = text.getBytes(StandardCharsets.UTF_8);
+        String contentType = ".md".equals(extension) ? "text/markdown" : "text/plain";
+        return fileStorageService.put(s3Path, new ByteArrayInputStream(content), content.length, contentType);
     }
 
     @Override
@@ -272,6 +363,7 @@ public class FeedbackThreadServiceImpl implements FeedbackThreadService {
 
         SuggestionStatus oldStatus = thread.getSuggestionStatus();
         thread.setSuggestionStatus(SuggestionStatus.REJECTED);
+        thread.setStatus(ThreadStatus.RESOLVED);
         FeedbackThread updated = threadRepository.save(thread);
 
         logger.info(

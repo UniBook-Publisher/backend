@@ -8,15 +8,21 @@ import com.unibook.publisher.production.repository.ChapterRepository;
 import com.unibook.publisher.production.repository.CoverVersionRepository;
 import com.unibook.publisher.production.repository.FeedbackThreadRepository;
 import com.unibook.publisher.production.repository.RevisionRepository;
+import com.unibook.publisher.storage.FileStorageService;
 import org.jspecify.annotations.NonNull;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -36,6 +42,7 @@ public class EditorialDataSeeder implements ApplicationRunner {
     private final FeedbackThreadRepository threadRepository;
     private final CoverVersionRepository coverVersionRepository;
     private final JdbcTemplate jdbcTemplate;
+    private final FileStorageService fileStorageService;
 
     public EditorialDataSeeder(
             AppLogger logger,
@@ -43,7 +50,8 @@ public class EditorialDataSeeder implements ApplicationRunner {
             RevisionRepository revisionRepository,
             FeedbackThreadRepository threadRepository,
             CoverVersionRepository coverVersionRepository,
-            JdbcTemplate jdbcTemplate
+            JdbcTemplate jdbcTemplate,
+            FileStorageService fileStorageService
     ) {
         this.logger = logger;
         this.chapterRepository = chapterRepository;
@@ -51,6 +59,7 @@ public class EditorialDataSeeder implements ApplicationRunner {
         this.threadRepository = threadRepository;
         this.coverVersionRepository = coverVersionRepository;
         this.jdbcTemplate = jdbcTemplate;
+        this.fileStorageService = fileStorageService;
     }
 
     @Override
@@ -97,13 +106,13 @@ public class EditorialDataSeeder implements ApplicationRunner {
 
         // Розділ 1 має 3 версії: базова та дві з правками редактора
         createRevision(SeedConstants.REVISION_IN_PROGRESS_1_V1_ID, SeedConstants.CHAPTER_IN_PROGRESS_1_ID, 1,
-                "https://localhost:8080/revisions/in-progress-ch1-v1.txt", SeedConstants.AUTHOR_2_ID, now.minus(5, ChronoUnit.DAYS));
+                "in-progress-ch1-v1.txt", SeedConstants.AUTHOR_2_ID, now.minus(5, ChronoUnit.DAYS));
         createRevision(SeedConstants.REVISION_IN_PROGRESS_1_V2_ID, SeedConstants.CHAPTER_IN_PROGRESS_1_ID, 2,
-                "https://localhost:8080/revisions/in-progress-ch1-v2.txt", SeedConstants.EDITOR_ID, now.minus(3, ChronoUnit.DAYS));
+                "in-progress-ch1-v2.txt", SeedConstants.EDITOR_ID, now.minus(3, ChronoUnit.DAYS));
         createRevision(SeedConstants.REVISION_IN_PROGRESS_1_V3_ID, SeedConstants.CHAPTER_IN_PROGRESS_1_ID, 3,
-                "https://localhost:8080/revisions/in-progress-ch1-v3.txt", SeedConstants.AUTHOR_2_ID, now.minus(1, ChronoUnit.DAYS));
+                "in-progress-ch1-v3.txt", SeedConstants.AUTHOR_2_ID, now.minus(1, ChronoUnit.DAYS));
         createRevision(SeedConstants.REVISION_IN_PROGRESS_2_V1_ID, SeedConstants.CHAPTER_IN_PROGRESS_2_ID, 1,
-                "https://localhost:8080/revisions/in-progress-ch2-v1.txt", SeedConstants.AUTHOR_2_ID, now.minus(2, ChronoUnit.DAYS));
+                "in-progress-ch2-v1.txt", SeedConstants.AUTHOR_2_ID, now.minus(2, ChronoUnit.DAYS));
     }
 
     private void seedThreads() {
@@ -111,7 +120,7 @@ public class EditorialDataSeeder implements ApplicationRunner {
 
         // Пропозиція правки з цитатою з ревізії v3 (позиції обчислюються з тексту, щоб цитата була валідною)
         String quote = "тихий вітер";
-        int from = PROLOGUE_V3.indexOf(quote);
+        int from = readSeedText("seed/revisions/in-progress-ch1-v3.txt").indexOf(quote);
         createThread(SeedConstants.THREAD_SUGGESTION_OPEN_ID, SeedConstants.CHAPTER_IN_PROGRESS_1_ID, SeedConstants.EDITOR_ID,
                 ThreadStatus.OPEN, true, "легкий вітер", SuggestionStatus.PENDING, now.minus(20, ChronoUnit.HOURS),
                 SeedConstants.REVISION_IN_PROGRESS_1_V3_ID, quote, from, from + quote.length());
@@ -130,10 +139,10 @@ public class EditorialDataSeeder implements ApplicationRunner {
 
     private void seedCovers() {
         Instant now = Instant.now();
-        createCover(SeedConstants.COVER_IN_DESIGN_V1_ID, SeedConstants.MANUSCRIPT_IN_DESIGN_ID,
-                "https://localhost:8080/covers/in-design-v1.png", SeedConstants.DESIGNER_ID, 1, false, now.minus(2, ChronoUnit.DAYS));
-        createCover(SeedConstants.COVER_PUBLISHED_V1_ID, SeedConstants.MANUSCRIPT_PUBLISHED_ID,
-                "https://localhost:8080/covers/published-v1.png", SeedConstants.DESIGNER_ID, 1, true, now.minus(10, ChronoUnit.DAYS));
+        createCover(SeedConstants.COVER_IN_DESIGN_V1_ID, SeedConstants.MANUSCRIPT_IN_DESIGN_ID, SeedConstants.AUTHOR_2_ID,
+                "in-design-v1.png", SeedConstants.DESIGNER_ID, 1, false, now.minus(2, ChronoUnit.DAYS));
+        createCover(SeedConstants.COVER_PUBLISHED_V1_ID, SeedConstants.MANUSCRIPT_PUBLISHED_ID, SeedConstants.AUTHOR_1_ID,
+                "published-v1.png", SeedConstants.DESIGNER_ID, 1, true, now.minus(10, ChronoUnit.DAYS));
     }
 
     private void createChapter(UUID id, UUID manuscriptId, String title, int index) {
@@ -143,7 +152,11 @@ public class EditorialDataSeeder implements ApplicationRunner {
         );
     }
 
-    private void createRevision(UUID id, UUID chapterId, int versionNumber, String fileUrl, UUID uploadedBy, Instant uploadedAt) {
+    private void createRevision(UUID id, UUID chapterId, int versionNumber, String seedFile, UUID uploadedBy, Instant uploadedAt) {
+        // усі ревізії належать IN_PROGRESS рукопису другого автора
+        String path = String.format("%s/%s/chapters/%s/revisions/%s",
+                SeedConstants.AUTHOR_2_ID, SeedConstants.MANUSCRIPT_IN_PROGRESS_ID, chapterId, seedFile);
+        String fileUrl = uploadSeedFile("seed/revisions/" + seedFile, path, "text/plain");
         jdbcTemplate.update(
                 "INSERT INTO revisions (revision_id, chapter_id, version_number, file_url, uploaded_by_user_id, uploaded_at) VALUES (?, ?, ?, ?, ?, ?)",
                 id, chapterId, versionNumber, fileUrl, uploadedBy, Timestamp.from(uploadedAt)
@@ -168,15 +181,29 @@ public class EditorialDataSeeder implements ApplicationRunner {
         );
     }
 
-    private void createCover(UUID id, UUID manuscriptId, String fileUrl, UUID uploadedBy, int versionNumber, boolean isApproved, Instant uploadedAt) {
+    private void createCover(UUID id, UUID manuscriptId, UUID authorId, String seedFile, UUID uploadedBy, int versionNumber, boolean isApproved, Instant uploadedAt) {
+        String path = String.format("%s/%s/covers/%s", authorId, manuscriptId, seedFile);
+        String fileUrl = uploadSeedFile("seed/covers/" + seedFile, path, "image/png");
         jdbcTemplate.update(
                 "INSERT INTO cover_versions (id, manuscript_id, file_url, uploaded_by_user_id, version_number, is_approved, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 id, manuscriptId, fileUrl, uploadedBy, versionNumber, isApproved, Timestamp.from(uploadedAt)
         );
     }
 
-    private static final String PROLOGUE_V3 = """
-            Ніч була темною та безмісячною. Над полем віяв тихий вітер, і десь далеко гавкав собака.
-            Вона поверталася додому і не здогадувалася, що скоро все зміниться назавжди.
-            """;
+    private String uploadSeedFile(String location, String path, String contentType) {
+        ClassPathResource resource = new ClassPathResource(location);
+        try (InputStream stream = resource.getInputStream()) {
+            return fileStorageService.put(path, stream, resource.contentLength(), contentType);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Не вдалося прочитати демо-файл " + location, e);
+        }
+    }
+
+    private String readSeedText(String location) {
+        try {
+            return new ClassPathResource(location).getContentAsString(StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Не вдалося прочитати демо-файл " + location, e);
+        }
+    }
 }

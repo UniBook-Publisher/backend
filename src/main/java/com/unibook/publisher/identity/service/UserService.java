@@ -4,15 +4,17 @@ import com.unibook.publisher.common.enums.UserRole;
 import com.unibook.publisher.common.security.AuthenticatedUser;
 import com.unibook.publisher.identity.entity.request.*;
 import com.unibook.publisher.identity.entity.response.AuthResult;
+import com.unibook.publisher.identity.entity.response.AvatarContent;
 import com.unibook.publisher.identity.entity.response.CurrentUserResponse;
 import com.unibook.publisher.identity.entity.response.UserResponse;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.UUID;
 
 public interface UserService {
 
-    AuthResult register(RegisterRequest request);
+    AuthResult register(RegisterRequest request, MultipartFile avatar);
 
     AuthResult login(LoginRequest request);
 
@@ -24,7 +26,9 @@ public interface UserService {
 
     CurrentUserResponse getCurrentUser(UUID userId);
 
-    UserResponse updateUserProfile(UUID profileUserId, AuthenticatedUser currentUser, UserProfileUpdateRequest request);
+    UserResponse updateUserProfile(AuthenticatedUser currentUser, UserProfileUpdateRequest request, MultipartFile avatar);
+
+    AvatarContent getAvatar(UUID userId);
 
     UserResponse createStaff(StaffRequest request);
 
