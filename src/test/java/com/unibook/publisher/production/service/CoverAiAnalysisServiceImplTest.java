@@ -4,6 +4,7 @@ import com.unibook.publisher.common.enums.UserRole;
 import com.unibook.publisher.common.exception.badrequest.FileIsEmptyException;
 import com.unibook.publisher.common.exception.badrequest.InvalidFileTypeException;
 import com.unibook.publisher.common.exception.notfound.ManuscriptNotFoundException;
+import com.unibook.publisher.common.exception.storage.FileReadException;
 import com.unibook.publisher.common.logging.AppLogger;
 import com.unibook.publisher.common.security.AuthenticatedUser;
 import com.unibook.publisher.production.entity.CoverAiAnalysis;
@@ -29,7 +30,9 @@ import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -252,5 +255,100 @@ class CoverAiAnalysisServiceImplTest {
 
         assertTrue(result.isEmpty());
         verify(coverAiAnalysisRepository).findByVerdictOrderByCreatedAtDesc("MANUAL_REVIEW_REQUIRED");
+    }
+
+    private void mockModelAnswer(String json) {
+        when(chatModel.getOptions()).thenReturn(ChatOptions.builder().build());
+        when(chatModel.call(any(Prompt.class)))
+                .thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(json)))));
+        when(coverAiAnalysisRepository.save(any(CoverAiAnalysis.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+    }
+
+    @Test
+    @DisplayName("Порожні поля відповіді AI замінюються значеннями за замовчуванням")
+    void analyzeCover_BlankModelFields_UsesDefaults() {
+        MockMultipartFile file = new MockMultipartFile("file", "cover.png", MediaType.IMAGE_PNG_VALUE, new byte[]{1});
+        mockModelAnswer("""
+                {
+                  "verdict": "  ",
+                  "qualityScore": 5,
+                  "typographyFeedback": null,
+                  "summary": "",
+                  "recommendations": null
+                }
+                """);
+
+        CoverAiAnalysisResponse response = service.analyzeCover(file, null, asUser(UUID.randomUUID(), UserRole.DESIGNER));
+
+        assertEquals("NEEDS_REVISION", response.verdict());
+        assertEquals("Коментар щодо типографіки відсутній.", response.typographyFeedback());
+        assertEquals("Висновок відсутній.", response.summary());
+        assertFalse(response.fallback());
+    }
+
+    @Test
+    @DisplayName("Порожня (null) відповідь AI-моделі обробляється як fallback")
+    void analyzeCover_NullModelResult_ReturnsFallback() {
+        MockMultipartFile file = new MockMultipartFile("file", "cover.png", MediaType.IMAGE_PNG_VALUE, new byte[]{1});
+        mockModelAnswer("null");
+
+        CoverAiAnalysisResponse response = service.analyzeCover(file, null, asUser(UUID.randomUUID(), UserRole.DESIGNER));
+
+        assertEquals("MANUAL_REVIEW_REQUIRED", response.verdict());
+        assertTrue(response.fallback());
+    }
+
+    @Test
+    @DisplayName("Рукопис без жанрів формує промпт з позначкою 'не вказано'")
+    void analyzeCover_ManuscriptWithoutGenres_PromptMentionsMissingGenres() {
+        UUID manuscriptId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(manuscriptId, "Без жанру", UUID.randomUUID(), ManuscriptStatus.IN_DESIGN,
+                Set.of(), "Анотація", "draft.pdf", Instant.now());
+        when(manuscriptRepository.findById(manuscriptId)).thenReturn(Optional.of(manuscript));
+        mockModelAnswer("""
+                {"verdict": "APPROVED_FOR_REVIEW", "qualityScore": 8, "typographyFeedback": "OK", "summary": "OK", "recommendations": []}
+                """);
+        MockMultipartFile file = new MockMultipartFile("file", "cover.jpeg", MediaType.IMAGE_JPEG_VALUE, new byte[]{1});
+
+        service.analyzeCover(file, manuscriptId, asUser(UUID.randomUUID(), UserRole.EDITOR));
+
+        ArgumentCaptor<Prompt> promptCaptor = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(promptCaptor.capture());
+        assertTrue(promptCaptor.getValue().getContents().contains("жанри: не вказано"));
+    }
+
+    @Test
+    @DisplayName("Відсутній Content-Type, назва файлу чи некоректне розширення викликають InvalidFileTypeException")
+    void analyzeCover_InvalidFileMetadata_ShouldThrow() {
+        AuthenticatedUser designer = asUser(UUID.randomUUID(), UserRole.DESIGNER);
+        List<MockMultipartFile> files = List.of(
+                new MockMultipartFile("file", "cover.png", null, new byte[]{1}),
+                new MockMultipartFile("file", " ", MediaType.IMAGE_PNG_VALUE, new byte[]{1}),
+                new MockMultipartFile("file", "cover.gif", MediaType.IMAGE_PNG_VALUE, new byte[]{1}),
+                new MockMultipartFile("file", "cover", MediaType.IMAGE_PNG_VALUE, new byte[]{1}),
+                new MockMultipartFile("file", "cover.", MediaType.IMAGE_PNG_VALUE, new byte[]{1})
+        );
+
+        for (MockMultipartFile file : files)
+            assertThrows(InvalidFileTypeException.class, () -> service.analyzeCover(file, null, designer),
+                    "file '" + file.getOriginalFilename() + "' / " + file.getContentType());
+
+        assertThrows(FileIsEmptyException.class, () -> service.analyzeCover(null, null, designer));
+        verifyNoInteractions(chatModel, coverAiAnalysisRepository);
+    }
+
+    @Test
+    @DisplayName("Помилка читання байтів файлу викликає FileReadException")
+    void analyzeCover_ReadError_ShouldThrowFileReadException() throws IOException {
+        MultipartFile file = mock(MultipartFile.class);
+        when(file.isEmpty()).thenReturn(false);
+        when(file.getContentType()).thenReturn(MediaType.IMAGE_PNG_VALUE);
+        when(file.getOriginalFilename()).thenReturn("cover.png");
+        when(file.getBytes()).thenThrow(new IOException("broken stream"));
+
+        AuthenticatedUser designer = asUser(UUID.randomUUID(), UserRole.DESIGNER);
+        assertThrows(FileReadException.class, () -> service.analyzeCover(file, null, designer));
+        verifyNoInteractions(chatModel, coverAiAnalysisRepository);
     }
 }

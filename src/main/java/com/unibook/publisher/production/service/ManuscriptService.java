@@ -5,6 +5,7 @@ import com.unibook.publisher.common.security.AuthenticatedUser;
 import com.unibook.publisher.production.entity.request.*;
 import com.unibook.publisher.production.entity.response.ManuscriptResponse;
 import com.unibook.publisher.production.enums.ManuscriptStatus;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.UUID;
@@ -17,7 +18,7 @@ public interface ManuscriptService {
     ManuscriptResponse approveManuscript(UUID id, AuthenticatedUser currentUser, ManuscriptApprovalRequest request);
     ManuscriptResponse rejectManuscript(UUID id, AuthenticatedUser currentUser, ManuscriptRejectionRequest request);
     ManuscriptResponse postponeManuscript(UUID id, AuthenticatedUser currentUser, ManuscriptPostponementRequest request);
-    ManuscriptResponse submitManuscript(AuthenticatedUser currentUser, ManuscriptSubmissionRequest request);
-    ManuscriptResponse updateManuscript(UUID id, ManuscriptUpdateRequest request);
+    ManuscriptResponse submitManuscript(AuthenticatedUser currentUser, ManuscriptSubmissionRequest request, MultipartFile draft);
+    ManuscriptResponse updateManuscript(UUID id, ManuscriptUpdateRequest request, MultipartFile draft);
     void deleteManuscript(UUID id);
 }

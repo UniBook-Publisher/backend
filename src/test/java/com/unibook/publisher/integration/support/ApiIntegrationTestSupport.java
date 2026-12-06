@@ -24,12 +24,14 @@ import com.unibook.publisher.production.entity.response.ManuscriptResponse;
 import com.unibook.publisher.production.enums.ManuscriptStatus;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.AbstractMockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
@@ -143,7 +145,6 @@ public abstract class ApiIntegrationTestSupport {
                 auth,
                 title,
                 "Manuscript created by a MockMvc integration test",
-                "https://storage.example.com/drafts/" + UUID.randomUUID() + ".docx",
                 List.of(genreId)
         );
     }
@@ -152,21 +153,21 @@ public abstract class ApiIntegrationTestSupport {
             AuthResponse auth,
             String title,
             String annotation,
-            String draftFileUrl,
             List<UUID> genreIds
     ) throws Exception {
-        MvcResult result = mockMvc.perform(authorized(post("/api/v1/manuscripts"), auth)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new ManuscriptSubmissionRequest(
-                                title,
-                                annotation,
-                                draftFileUrl,
-                                genreIds
-                        ))))
+        MockMultipartFile data = jsonPart(new ManuscriptSubmissionRequest(title, annotation, genreIds));
+        MockMultipartFile draft = new MockMultipartFile(
+                "draft", "draft.txt", "text/plain", "Draft text".getBytes(StandardCharsets.UTF_8));
+
+        MvcResult result = mockMvc.perform(authorized(multipart("/api/v1/manuscripts").file(data).file(draft), auth))
                 .andExpect(status().isOk())
                 .andReturn();
 
         return read(result, ManuscriptResponse.class);
+    }
+
+    protected MockMultipartFile jsonPart(Object body) {
+        return new MockMultipartFile("data", "", MediaType.APPLICATION_JSON_VALUE, objectMapper.writeValueAsBytes(body));
     }
 
     protected ManuscriptResponse getManuscript(AuthResponse auth, UUID manuscriptId) throws Exception {
@@ -183,18 +184,15 @@ public abstract class ApiIntegrationTestSupport {
             UUID manuscriptId,
             String title,
             String annotation,
-            String draftFileUrl,
+            MockMultipartFile draft,
             Set<UUID> genreIds
     ) throws Exception {
-        MvcResult result = mockMvc.perform(authorized(
-                        put("/api/v1/manuscripts/{id}", manuscriptId), auth)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(new ManuscriptUpdateRequest(
-                                title,
-                                annotation,
-                                draftFileUrl,
-                                genreIds
-                        ))))
+        MockMultipartHttpServletRequestBuilder request = multipart(HttpMethod.PUT, "/api/v1/manuscripts/{id}", manuscriptId)
+                .file(jsonPart(new ManuscriptUpdateRequest(title, annotation, genreIds)));
+        if (draft != null)
+            request.file(draft);
+
+        MvcResult result = mockMvc.perform(authorized(request, auth))
                 .andExpect(status().isOk())
                 .andReturn();
 

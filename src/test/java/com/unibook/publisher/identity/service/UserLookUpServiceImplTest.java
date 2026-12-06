@@ -37,7 +37,7 @@ public class UserLookUpServiceImplTest {
         UserProfile profile = new UserProfile();
         profile.setDisplayName(displayName);
         profile.setBio("Bio text");
-        profile.setAvatarUrl("https://avatar.url/default.png");
+        profile.setAvatarKey("unibook/avatars/" + id + "/default.png");
         profile.setPreferredLocale("uk-UA");
 
         user.setProfile(profile);
@@ -102,5 +102,21 @@ public class UserLookUpServiceImplTest {
         assertThat(result.get(id2).displayName()).isEqualTo("Editor Two");
 
         verify(userRepository, times(1)).findAllByIdWithProfile(ids);
+    }
+
+    @Test
+    @DisplayName("Дублікати рядків з репозиторію не ламають побудову Map - залишається перший запис")
+    void findAllByIds_DuplicateRows_KeepsFirst() {
+        UUID id = UUID.randomUUID();
+        User first = buildUser(id, "author@unibook.com", "First");
+        User duplicate = buildUser(id, "author@unibook.com", "Duplicate");
+        Set<UUID> ids = Set.of(id);
+
+        when(userRepository.findAllByIdWithProfile(ids)).thenReturn(List.of(first, duplicate));
+
+        Map<UUID, UserSummary> result = userLookupService.findAllByIds(ids);
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(id).displayName()).isEqualTo("First");
     }
 }

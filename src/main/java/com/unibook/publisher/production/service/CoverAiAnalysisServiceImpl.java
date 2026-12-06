@@ -88,12 +88,7 @@ public class CoverAiAnalysisServiceImpl implements CoverAiAnalysisService {
 
         byte[] imageBytes = readBytes(file, originalFilename);
         String normalizedContentType = contentType.toLowerCase(Locale.ROOT);
-        ByteArrayResource imageResource = new ByteArrayResource(imageBytes) {
-            @Override
-            public String getFilename() {
-                return originalFilename;
-            }
-        };
+        ByteArrayResource imageResource = new ByteArrayResource(imageBytes);
 
         String userPrompt = buildUserPrompt(manuscript);
         long startNanos = System.nanoTime();

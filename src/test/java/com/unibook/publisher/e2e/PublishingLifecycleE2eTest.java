@@ -32,6 +32,7 @@ import org.springframework.http.client.MultipartBodyBuilder;
 import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
@@ -286,14 +287,20 @@ class PublishingLifecycleE2eTest {
     }
 
     private ManuscriptResponse submitManuscript(RestTestClient http, String title, UUID genreId) {
-        return http.post().uri("/api/v1/manuscripts")
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(new ManuscriptSubmissionRequest(
+        MultipartBodyBuilder parts = new MultipartBodyBuilder();
+        parts.part("data", new ManuscriptSubmissionRequest(
                         title,
                         "End-to-end manuscript created by the REST test",
-                        "https://storage.example.com/drafts/e2e-" + title + ".docx",
                         List.of(genreId)
                 ))
+                .contentType(MediaType.APPLICATION_JSON);
+        parts.part("draft", new ByteArrayResource("E2E draft text".getBytes(StandardCharsets.UTF_8)))
+                .filename("e2e-draft.txt")
+                .contentType(MediaType.TEXT_PLAIN);
+
+        return http.post().uri("/api/v1/manuscripts")
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(parts.build())
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody(ManuscriptResponse.class)

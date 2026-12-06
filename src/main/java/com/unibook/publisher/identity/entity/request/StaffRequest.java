@@ -4,7 +4,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.unibook.publisher.common.enums.UserRole;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.*;
-import org.hibernate.validator.constraints.URL;
 
 @Schema(description = "Request to create a staff account with a specific role")
 public record StaffRequest(
@@ -32,12 +31,6 @@ public record StaffRequest(
         @Schema(description = "Short biography", example = "Senior fiction editor", maxLength = 1000, nullable = true)
         @Size(max = 1000)
         String bio,
-
-        @Schema(description = "URL of the avatar image", example = "https://example.com/avatars/olena.png", maxLength = 2048, nullable = true)
-        @Size(max = 2048)
-        @URL
-        @JsonProperty("avatar_url")
-        String avatarUrl,
 
         @Schema(description = "Preferred interface locale: 'uk' or 'uk-UA'", example = "uk", maxLength = 5, nullable = true)
         @Size(max = 5)

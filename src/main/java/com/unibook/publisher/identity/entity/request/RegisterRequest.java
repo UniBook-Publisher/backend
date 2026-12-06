@@ -6,7 +6,6 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
-import org.hibernate.validator.constraints.URL;
 
 @Schema(description = "Request to register a new author account")
 public record RegisterRequest(
@@ -30,12 +29,6 @@ public record RegisterRequest(
         @Schema(description = "Short biography", example = "Poet and prose writer", maxLength = 1000, nullable = true)
         @Size(max = 1000)
         String bio,
-
-        @Schema(description = "URL of the avatar image", example = "https://example.com/avatars/taras.png", maxLength = 2048, nullable = true)
-        @Size(max = 2048)
-        @URL
-        @JsonProperty("avatar_url")
-        String avatarUrl,
 
         @Schema(description = "Preferred interface locale: 'uk' or 'uk-UA'", example = "uk-UA", maxLength = 5, nullable = true)
         @Size(max = 5)

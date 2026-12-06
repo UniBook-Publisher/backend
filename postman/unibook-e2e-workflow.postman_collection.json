@@ -356,15 +356,23 @@
           ]
         },
         "method": "POST",
-        "header": [
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
+        "header": [],
         "body": {
-          "mode": "raw",
-          "raw": "{\n  \"title\": \"E2E Manuscript {{ts}}\",\n  \"annotation\": \"Integration test manuscript\",\n  \"draft_file_url\": \"https://storage.example.com/drafts/e2e-{{ts}}.docx\",\n  \"genre_ids\": [\"{{genreId}}\"]\n}"
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "data",
+              "type": "text",
+              "contentType": "application/json",
+              "value": "{\"title\": \"E2E Manuscript {{ts}}\", \"annotation\": \"Integration test manuscript\", \"genre_ids\": [\"{{genreId}}\"]}"
+            },
+            {
+              "key": "draft",
+              "type": "file",
+              "contentType": "text/plain",
+              "src": "draft.txt"
+            }
+          ]
         },
         "url": {
           "raw": "{{baseUrl}}/api/v1/manuscripts",

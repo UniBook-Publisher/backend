@@ -1,6 +1,7 @@
 package com.unibook.publisher.production.controller;
 
 import com.unibook.publisher.common.enums.UserRole;
+import com.unibook.publisher.common.exception.badrequest.BadRequestException;
 import com.unibook.publisher.common.security.AuthenticatedUser;
 import com.unibook.publisher.production.entity.request.ManuscriptFormDto;
 import com.unibook.publisher.production.entity.request.ManuscriptSubmissionRequest;
@@ -19,6 +20,7 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 import java.util.List;
@@ -78,7 +80,7 @@ public class ManuscriptWebController {
     public String showCreateForm(Model model) {
         model.addAttribute(
                 "manuscriptForm",
-                new ManuscriptFormDto("", "", "", List.of())
+                new ManuscriptFormDto("", "", List.of())
         );
         model.addAttribute("genres", genreService.getAllGenres());
 
@@ -89,24 +91,34 @@ public class ManuscriptWebController {
     public String create(
             @Valid @ModelAttribute("manuscriptForm") ManuscriptFormDto form,
             BindingResult bindingResult,
+            @RequestParam(value = "draft", required = false) MultipartFile draft,
             @AuthenticationPrincipal AuthenticatedUser currentUser,
             Model model,
             RedirectAttributes redirectAttributes
     ) {
-        if (bindingResult.hasErrors()) {
+        boolean draftMissing = draft == null || draft.isEmpty();
+        if (bindingResult.hasErrors() || draftMissing) {
+            if (draftMissing)
+                model.addAttribute("draftError", "Оберіть файл чернетки");
             model.addAttribute("genres", genreService.getAllGenres());
             return FORM_VIEW;
         }
 
-        manuscriptService.submitManuscript(
-                currentUser,
-                new ManuscriptSubmissionRequest(
-                        form.title(),
-                        form.annotation(),
-                        form.draftFileUrl(),
-                        form.genreIds()
-                )
-        );
+        try {
+            manuscriptService.submitManuscript(
+                    currentUser,
+                    new ManuscriptSubmissionRequest(
+                            form.title(),
+                            form.annotation(),
+                            form.genreIds()
+                    ),
+                    draft
+            );
+        } catch (BadRequestException e) {
+            model.addAttribute("draftError", e.getMessage());
+            model.addAttribute("genres", genreService.getAllGenres());
+            return FORM_VIEW;
+        }
 
         redirectAttributes.addFlashAttribute(
                 "successMessage",

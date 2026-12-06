@@ -18,11 +18,6 @@ public record ManuscriptSubmissionRequest(
       @NotBlank
       String annotation,
 
-      @Schema(description = "URL of the uploaded draft file", example = "https://storage.example.com/drafts/the-last-lighthouse.docx")
-      @NotBlank
-      @JsonProperty("draft_file_url")
-      String draftFileUrl,
-
       @Schema(description = "IDs of the genres the manuscript belongs to; at least one is required", example = "[\"5e8f2a4c-1b3d-4c6e-9f7a-0d2b4c6e8f1a\"]")
       @NotEmpty
       @JsonProperty("genre_ids")

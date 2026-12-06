@@ -16,9 +16,12 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.UUID;
+
+import static org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE;
 
 @RestController
 @RequestMapping("/api/v1/manuscripts")
@@ -104,29 +107,31 @@ public class ManuscriptController {
         return ResponseEntity.ok(response);
     }
 
-    @PostMapping
-    @Operation(summary = "Submit a manuscript", description = "Registers a new manuscript from the author with status SUBMITTED")
+    @PostMapping(consumes = MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "Submit a manuscript", description = "Registers a new manuscript from the author with status SUBMITTED. Accepts JSON part 'data' and a required draft file part 'draft' (.pdf, .docx, .txt, .md, up to 10 MB)")
         @ApiResponse(responseCode = "200", description = "Manuscript successfully submitted")
-        @ApiResponse(responseCode = "400", description = "Request validation error", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
+        @ApiResponse(responseCode = "400", description = "Request validation error or invalid draft file", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     public ResponseEntity<ManuscriptResponse> submitManuscript(
             @AuthenticationPrincipal AuthenticatedUser currentUser,
-            @Valid @RequestBody ManuscriptSubmissionRequest request
+            @Valid @RequestPart("data") ManuscriptSubmissionRequest request,
+            @RequestPart("draft") MultipartFile draft
     ) {
-        ManuscriptResponse response = manuscriptService.submitManuscript(currentUser, request);
+        ManuscriptResponse response = manuscriptService.submitManuscript(currentUser, request, draft);
         return ResponseEntity.ok(response);
     }
 
-    @PutMapping("/{id}")
-    @Operation(summary = "Update a manuscript", description = "Replaces the title, annotation, draft file and genres of the manuscript")
+    @PutMapping(value = "/{id}", consumes = MULTIPART_FORM_DATA_VALUE)
+    @Operation(summary = "Update a manuscript", description = "Replaces the title, annotation and genres of the manuscript. Accepts JSON part 'data' and an optional draft file part 'draft' that replaces the current draft")
         @ApiResponse(responseCode = "200", description = "Manuscript successfully updated")
-        @ApiResponse(responseCode = "400", description = "Request validation error", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
+        @ApiResponse(responseCode = "400", description = "Request validation error or invalid draft file", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
         @ApiResponse(responseCode = "404", description = "Manuscript or one of the genres not found", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     public ResponseEntity<ManuscriptResponse> updateManuscript(
             @Parameter(description = "Manuscript ID", required = true, example = "7c9e6679-7425-40de-944b-e07fc1f90ae7")
             @PathVariable UUID id,
-            @Valid @RequestBody ManuscriptUpdateRequest request
+            @Valid @RequestPart("data") ManuscriptUpdateRequest request,
+            @RequestPart(value = "draft", required = false) MultipartFile draft
     ) {
-        return ResponseEntity.ok(manuscriptService.updateManuscript(id, request));
+        return ResponseEntity.ok(manuscriptService.updateManuscript(id, request, draft));
     }
 
     @DeleteMapping("/{id}")
