@@ -1,6 +1,7 @@
 package com.unibook.publisher.identity.repository;
 
 import com.unibook.publisher.common.enums.UserRole;
+import com.unibook.publisher.identity.api.UserSummary;
 import com.unibook.publisher.identity.entity.User;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;

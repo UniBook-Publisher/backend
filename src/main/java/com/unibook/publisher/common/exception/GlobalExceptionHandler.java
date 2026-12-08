@@ -1,10 +1,11 @@
 package com.unibook.publisher.common.exception;
 
+import com.unibook.publisher.common.exception.badrequest.BadRequestException;
 import com.unibook.publisher.common.exception.business.BusinessRuleViolationException;
 import com.unibook.publisher.common.exception.business.FileUploadException;
 import com.unibook.publisher.common.exception.conflict.DuplicateResourceException;
-import com.unibook.publisher.common.exception.notfound.ResourceNotFoundException;
 import com.unibook.publisher.common.exception.notfound.FileNotFoundException;
+import com.unibook.publisher.common.exception.notfound.ResourceNotFoundException;
 import com.unibook.publisher.common.exception.security.ForbiddenActionException;
 import com.unibook.publisher.common.exception.security.InvalidCredentialsException;
 import com.unibook.publisher.common.exception.state.InvalidStateTransitionException;
@@ -20,8 +21,10 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import tools.jackson.databind.exc.InvalidFormatException;
 import tools.jackson.databind.exc.MismatchedInputException;
@@ -91,6 +94,36 @@ public class GlobalExceptionHandler {
         else if (cause == null || cause.getMessage() == null)
             detail.setDetail("Тіло HTTP-запиту порожнє або відсутнє");
 
+        return detail;
+    }
+
+    @ExceptionHandler(BadRequestException.class)
+    public ProblemDetail handleBadRequest(BadRequestException exception) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, exception.getMessage());
+        detail.setTitle("Некоректний запит");
+        detail.setProperty(TIMESTAMP_FIELD, Instant.now());
+        return detail;
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ProblemDetail handleTypeMismatch(MethodArgumentTypeMismatchException exception) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                "Некоректне значення параметра '" + exception.getName() + "'"
+        );
+        detail.setTitle("Некоректний параметр запиту");
+        detail.setProperty(TIMESTAMP_FIELD, Instant.now());
+        return detail;
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ProblemDetail handleMissingRequestParameter(MissingServletRequestParameterException exception) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST,
+                "Відсутній обов'язковий параметр запиту: '" + exception.getParameterName() + "'"
+        );
+        detail.setTitle("Відсутній параметр запиту");
+        detail.setProperty(TIMESTAMP_FIELD, Instant.now());
         return detail;
     }
 

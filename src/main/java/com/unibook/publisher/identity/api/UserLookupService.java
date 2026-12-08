@@ -1,11 +1,13 @@
 package com.unibook.publisher.identity.api;
 
-import java.util.Collection;
-import java.util.Map;
-import java.util.Optional;
-import java.util.UUID;
+import com.unibook.publisher.common.enums.UserRole;
+
+import java.util.*;
 
 public interface UserLookupService {
     Optional<UserSummary> findById(UUID id);
+
     Map<UUID, UserSummary> findAllByIds(Collection<UUID> ids);
+    
+    List<UserSummary> findAllByRole(UserRole role);
 }

@@ -28,11 +28,15 @@ public class UserLookUpServiceImplTest {
     private UserLookupServiceImpl userLookupService;
 
     private User buildUser(UUID id, String email, String displayName) {
+        return buildUser(id, email, displayName, UserRole.AUTHOR);
+    }
+
+    private User buildUser(UUID id, String email, String displayName, UserRole role) {
         User user = new User();
         user.setId(id);
         user.setEmail(email);
         user.setHashedPassword("Hashed Password");
-        user.setRole(UserRole.AUTHOR);
+        user.setRole(role);
 
         UserProfile profile = new UserProfile();
         profile.setDisplayName(displayName);
@@ -118,5 +122,37 @@ public class UserLookUpServiceImplTest {
 
         assertThat(result).hasSize(1);
         assertThat(result.get(id).displayName()).isEqualTo("First");
+    }
+
+    @Test
+    @DisplayName("Повертає порожній список, якщо role == null")
+    void findAllByRole_NullRole_ReturnsEmptyList() {
+        List<UserSummary> result = userLookupService.findAllByRole(null);
+
+        assertThat(result).isEmpty();
+        verify(userRepository, never()).findByRoleWithProfile(any());
+    }
+
+    @Test
+    @DisplayName("Повертає список UserSummary для заданої ролі")
+    void findAllByRole_Success() {
+        UUID editorId1 = UUID.randomUUID();
+        UUID editorId2 = UUID.randomUUID();
+
+        User editor1 = buildUser(editorId1, "editor1@unibook.com", "Editor One", UserRole.EDITOR);
+        User editor2 = buildUser(editorId2, "editor2@unibook.com", "Editor Two", UserRole.EDITOR);
+
+        when(userRepository.findByRoleWithProfile(UserRole.EDITOR)).thenReturn(List.of(editor1, editor2));
+
+        List<UserSummary> result = userLookupService.findAllByRole(UserRole.EDITOR);
+
+        assertThat(result).hasSize(2);
+        assertThat(result.get(0).id()).isEqualTo(editorId1);
+        assertThat(result.get(0).displayName()).isEqualTo("Editor One");
+        assertThat(result.get(0).role()).isEqualTo(UserRole.EDITOR);
+        assertThat(result.get(1).id()).isEqualTo(editorId2);
+        assertThat(result.get(1).displayName()).isEqualTo("Editor Two");
+
+        verify(userRepository, times(1)).findByRoleWithProfile(UserRole.EDITOR);
     }
 }

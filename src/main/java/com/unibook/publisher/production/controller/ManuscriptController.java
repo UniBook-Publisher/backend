@@ -39,9 +39,10 @@ public class ManuscriptController {
         @ApiResponse(responseCode = "404", description = "Manuscript not found", content = @Content(schema = @Schema(implementation = ProblemDetail.class)))
     public ResponseEntity<ManuscriptResponse> getManuscriptsById(
             @Parameter(description = "Manuscript ID", required = true, example = "7c9e6679-7425-40de-944b-e07fc1f90ae7")
-            @PathVariable UUID id
+            @PathVariable UUID id,
+            @AuthenticationPrincipal AuthenticatedUser currentUser
     ) {
-        ManuscriptResponse manuscriptResponse = manuscriptService.getManuscriptById(id);
+        ManuscriptResponse manuscriptResponse = manuscriptService.getManuscriptById(id, currentUser);
         return ResponseEntity.ok(manuscriptResponse);
     }
 
