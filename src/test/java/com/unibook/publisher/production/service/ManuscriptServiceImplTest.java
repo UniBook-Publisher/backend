@@ -8,6 +8,7 @@ import com.unibook.publisher.common.exception.badrequest.InvalidFileTypeExceptio
 import com.unibook.publisher.common.exception.business.FileUploadException;
 import com.unibook.publisher.common.exception.notfound.GenreNotFoundException;
 import com.unibook.publisher.common.exception.notfound.ManuscriptNotFoundException;
+import com.unibook.publisher.common.exception.security.ForbiddenActionException;
 import com.unibook.publisher.common.exception.state.InvalidStateTransitionException;
 import com.unibook.publisher.common.exception.storage.FileReadException;
 import com.unibook.publisher.common.exception.storage.FileStorageException;
@@ -17,6 +18,7 @@ import com.unibook.publisher.identity.api.UserLookupService;
 import com.unibook.publisher.identity.api.UserSummary;
 import com.unibook.publisher.production.entity.Genre;
 import com.unibook.publisher.production.entity.Manuscript;
+import com.unibook.publisher.production.entity.TeamAssignment;
 import com.unibook.publisher.production.entity.request.*;
 import com.unibook.publisher.production.entity.response.ManuscriptResponse;
 import com.unibook.publisher.production.enums.ManuscriptStatus;
@@ -30,10 +32,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.io.IOException;
 import java.time.Instant;
@@ -75,12 +77,7 @@ public class ManuscriptServiceImplTest {
     @Test
     void getMyManuscripts_StatusAuthor_Success() {
         UUID authorId = UUID.randomUUID();
-        AuthenticatedUser authorUser = new AuthenticatedUser(
-                authorId,
-                "author@gmail.com",
-                "password",
-                List.of(new SimpleGrantedAuthority("ROLE_" + UserRole.AUTHOR.name()))
-        );
+        AuthenticatedUser authorUser = asUserWithRole(authorId, UserRole.AUTHOR);
 
         Manuscript manuscript1 = new Manuscript(
                 UUID.randomUUID(),
@@ -118,8 +115,8 @@ public class ManuscriptServiceImplTest {
         List<ManuscriptResponse> response = manuscriptService.getMyManuscripts(authorUser, ManuscriptStatus.SUBMITTED);
 
         assertThat(response).hasSize(1);
-        assertThat(response.get(0).status()).isEqualTo(ManuscriptStatus.SUBMITTED);
-        assertEquals("Author", response.get(0).authorDisplayName());
+        assertThat(response.getFirst().status()).isEqualTo(ManuscriptStatus.SUBMITTED);
+        assertEquals("Author", response.getFirst().authorDisplayName());
 
         verify(manuscriptRepository, times(1)).findByAuthorIdWithGenres(authorId);
         verify(manuscriptRepository, never()).findByAssignedUserIdWithGenres(any());
@@ -131,12 +128,7 @@ public class ManuscriptServiceImplTest {
     void getMyManuscripts_StatusEditor_Success() {
         UUID editorId = UUID.randomUUID();
         UUID authorId = UUID.randomUUID();
-        AuthenticatedUser editorUser = new AuthenticatedUser(
-                editorId,
-                "editor@gmail.com",
-                "password",
-                List.of(new SimpleGrantedAuthority("ROLE_" + UserRole.EDITOR.name()))
-        );
+        AuthenticatedUser editorUser = asUserWithRole(editorId, UserRole.EDITOR);
 
         Manuscript manuscript = new Manuscript(
                 UUID.randomUUID(),
@@ -173,12 +165,7 @@ public class ManuscriptServiceImplTest {
     void getMyManuscripts_StatusDesigner_Success() {
         UUID designerId = UUID.randomUUID();
         UUID authorId = UUID.randomUUID();
-        AuthenticatedUser editorUser = new AuthenticatedUser(
-                designerId,
-                "designer@gmail.com",
-                "password",
-                List.of(new SimpleGrantedAuthority("ROLE_" + UserRole.DESIGNER.name()))
-        );
+        AuthenticatedUser designerUser = asUserWithRole(designerId, UserRole.DESIGNER);
 
         Manuscript manuscript = new Manuscript(
                 UUID.randomUUID(),
@@ -202,10 +189,10 @@ public class ManuscriptServiceImplTest {
         );
         when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
-        List<ManuscriptResponse> response = manuscriptService.getMyManuscripts(editorUser, null);
+        List<ManuscriptResponse> response = manuscriptService.getMyManuscripts(designerUser, null);
 
         assertThat(response).hasSize(1);
-        assertEquals("Author", response.get(0).authorDisplayName());
+        assertEquals("Author", response.getFirst().authorDisplayName());
 
         verify(manuscriptRepository, times(1)).findByAssignedUserIdWithGenres(designerId);
         verify(manuscriptRepository, never()).findByAuthorIdWithGenres(any());
@@ -215,12 +202,7 @@ public class ManuscriptServiceImplTest {
     void getMyManuscripts_ChiefEditor_Success() {
         UUID chiefEditorId = UUID.randomUUID();
         UUID authorId = UUID.randomUUID();
-        AuthenticatedUser chiefEditorUser = new AuthenticatedUser(
-                chiefEditorId,
-                "chief-editor@gmail.com",
-                "password",
-                List.of(new SimpleGrantedAuthority("ROLE_" + UserRole.CHIEF_EDITOR.name()))
-        );
+        AuthenticatedUser chiefEditorUser = asUserWithRole(chiefEditorId, UserRole.CHIEF_EDITOR);
 
         Manuscript manuscript = new Manuscript(
                 UUID.randomUUID(),
@@ -240,6 +222,64 @@ public class ManuscriptServiceImplTest {
 
         assertThat(result).hasSize(1);
         verify(manuscriptRepository, times(1)).findAllWithGenres();
+    }
+
+    @Test
+    void getMyManuscripts_WithTeamAssignmentsAndNullUserIds_MapsTeamProperly() {
+        UUID chiefEditorId = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        UUID editorId = UUID.randomUUID();
+        UUID m1Id = UUID.randomUUID();
+        UUID m2Id = UUID.randomUUID();
+        Instant now = Instant.now();
+
+        Manuscript m1 = new Manuscript(m1Id, "Книга 1", authorId, ManuscriptStatus.IN_PROGRESS, Set.of(), "Анотація", "url1", now);
+        Manuscript m2 = new Manuscript(m2Id, "Книга 2", null, ManuscriptStatus.SUBMITTED, Set.of(), "Анотація", "url2", now);
+
+        TeamAssignment editorAssignment = new TeamAssignment(UUID.randomUUID(), m1, editorId, UserRole.EDITOR, now);
+        TeamAssignment nullUserAssignment = new TeamAssignment(UUID.randomUUID(), m1, null, UserRole.DESIGNER, now);
+
+        when(manuscriptRepository.findAllWithGenres()).thenReturn(List.of(m1, m2));
+        when(teamAssignmentService.getAssignmentsForManuscripts(List.of(m1Id, m2Id)))
+                .thenReturn(List.of(editorAssignment, nullUserAssignment));
+
+        UserSummary authorSummary = new UserSummary(authorId, "Автор Книги", "a@gmail.com", UserRole.AUTHOR, "avatar.png");
+        UserSummary editorSummary = new UserSummary(editorId, "Редактор Книги", "e@gmail.com", UserRole.EDITOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId, editorId)))
+                .thenReturn(new HashMap<>(Map.of(authorId, authorSummary, editorId, editorSummary)));
+
+        List<ManuscriptResponse> result = manuscriptService.getMyManuscripts(asUserWithRole(chiefEditorId, UserRole.CHIEF_EDITOR), null);
+
+        assertEquals(2, result.size());
+        assertEquals("Автор Книги", result.getFirst().authorDisplayName());
+        assertNotNull(result.getFirst().assignedEditor());
+        assertEquals("Редактор Книги", result.getFirst().assignedEditor().displayName());
+        assertNotNull(result.get(0).assignedDesigner());
+        assertNull(result.get(0).assignedDesigner().userId());
+        assertNull(result.get(1).authorDisplayName());
+    }
+
+    @Test
+    void getMyManuscripts_AllNullAuthorsAndNoAssignments_SkipsUserLookup() {
+        UUID chiefEditorId = UUID.randomUUID();
+        Manuscript manuscript = new Manuscript(
+                UUID.randomUUID(),
+                "Без автора",
+                null,
+                ManuscriptStatus.SUBMITTED,
+                Set.of(),
+                "Анотація",
+                "url",
+                Instant.now()
+        );
+
+        when(manuscriptRepository.findAllWithGenres()).thenReturn(List.of(manuscript));
+
+        List<ManuscriptResponse> result = manuscriptService.getMyManuscripts(asUserWithRole(chiefEditorId, UserRole.CHIEF_EDITOR), null);
+
+        assertEquals(1, result.size());
+        assertNull(result.getFirst().authorDisplayName());
+        verifyNoInteractions(userLookupService);
     }
 
     @Test
@@ -269,7 +309,7 @@ public class ManuscriptServiceImplTest {
                 .thenAnswer(invocation -> "unibook/" + invocation.getArgument(0));
 
         UserSummary authorSummary = new UserSummary(authorId, "Джоан Роулінг", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request, draft);
         assertNotNull(response);
@@ -369,7 +409,7 @@ public class ManuscriptServiceImplTest {
         when(manuscriptRepository.save(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         UserSummary authorSummary = new UserSummary(authorId, "Автор Аліси", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptApprovalRequest request = new ManuscriptApprovalRequest(editorId);
         ManuscriptResponse response = manuscriptService.approveManuscript(manuscriptId, asUser(chiefEditorId), request);
@@ -404,7 +444,7 @@ public class ManuscriptServiceImplTest {
         when(manuscriptRepository.save(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         UserSummary authorSummary = new UserSummary(authorId, "Автор Аліси", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptApprovalRequest request = new ManuscriptApprovalRequest(editorId);
         ManuscriptResponse response = manuscriptService.approveManuscript(manuscriptId, asUser(chiefEditorId), request);
@@ -477,8 +517,8 @@ public class ManuscriptServiceImplTest {
         when(manuscriptRepository.findByIdWithGenres(manuscriptId)).thenReturn(Optional.of(manuscript));
         when(manuscriptRepository.save(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptRejectionRequest request = new ManuscriptRejectionRequest("Причина");
         ManuscriptResponse response = manuscriptService.rejectManuscript(manuscriptId, asUser(chiefEditorId), request);
@@ -508,8 +548,8 @@ public class ManuscriptServiceImplTest {
         when(manuscriptRepository.findByIdWithGenres(manuscriptId)).thenReturn(Optional.of(manuscript));
         when(manuscriptRepository.save(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptRejectionRequest request = new ManuscriptRejectionRequest("Причина");
         ManuscriptResponse response = manuscriptService.rejectManuscript(manuscriptId, asUser(chiefEditorId), request);
@@ -578,8 +618,8 @@ public class ManuscriptServiceImplTest {
         when(manuscriptRepository.findByIdWithGenres(manuscriptId)).thenReturn(Optional.of(manuscript));
         when(manuscriptRepository.save(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptPostponementRequest request = new ManuscriptPostponementRequest("Коментар");
         ManuscriptResponse response = manuscriptService.postponeManuscript(manuscriptId, asUser(chiefEditorId), request);
@@ -632,7 +672,7 @@ public class ManuscriptServiceImplTest {
     }
 
     @Test
-    void getManuscriptById_Success() {
+    void getManuscriptById_StaffRoles_Success() {
         UUID id = UUID.randomUUID();
         UUID authorId = UUID.randomUUID();
         Manuscript manuscript = new Manuscript(
@@ -647,21 +687,140 @@ public class ManuscriptServiceImplTest {
         );
         when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
 
-        UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
-        ManuscriptResponse response = manuscriptService.getManuscriptById(id);
-        assertNotNull(response);
-        assertEquals("451 градус по Фаренгейту", response.title());
+        for (UserRole staffRole : List.of(UserRole.CHIEF_EDITOR, UserRole.ACCOUNTANT, UserRole.ADMIN)) {
+            ManuscriptResponse response = manuscriptService.getManuscriptById(id, asUserWithRole(UUID.randomUUID(), staffRole));
+            assertNotNull(response);
+            assertEquals("451 градус по Фаренгейту", response.title());
+            assertEquals("Автор", response.authorDisplayName());
+        }
 
-        verify(manuscriptRepository, times(1)).findByIdWithGenres(id);
+        verify(manuscriptRepository, times(3)).findByIdWithGenres(id);
+    }
+
+    @Test
+    void getManuscriptById_Author_OwnManuscript_WithTeam_Success() {
+        UUID id = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        UUID editorId = UUID.randomUUID();
+        Instant now = Instant.now();
+
+        Manuscript manuscript = new Manuscript(
+                id,
+                "Книга автора",
+                authorId,
+                ManuscriptStatus.IN_PROGRESS,
+                Set.of(),
+                "Анотація",
+                "url",
+                now
+        );
+        TeamAssignment editorAssignment = new TeamAssignment(UUID.randomUUID(), manuscript, editorId, UserRole.EDITOR, now);
+        TeamAssignment nullUserAssignment = new TeamAssignment(UUID.randomUUID(), manuscript, null, UserRole.DESIGNER, now);
+
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(teamAssignmentService.getAssignmentsForManuscript(id)).thenReturn(List.of(editorAssignment, nullUserAssignment));
+
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        UserSummary editorSummary = new UserSummary(editorId, "Редактор", "editor@gmail.com", UserRole.EDITOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId, editorId)))
+                .thenReturn(new HashMap<>(Map.of(authorId, authorSummary, editorId, editorSummary)));
+
+        ManuscriptResponse response = manuscriptService.getManuscriptById(id, asUserWithRole(authorId, UserRole.AUTHOR));
+
+        assertEquals("Книга автора", response.title());
+        assertNotNull(response.assignedEditor());
+        assertEquals("Редактор", response.assignedEditor().displayName());
+        assertNotNull(response.assignedDesigner());
+        assertNull(response.assignedDesigner().userId());
+    }
+
+    @Test
+    void getManuscriptById_Author_ForeignManuscript_ThrowsForbidden() {
+        UUID id = UUID.randomUUID();
+        UUID authorId = UUID.randomUUID();
+        UUID otherAuthorId = UUID.randomUUID();
+
+        Manuscript manuscript = new Manuscript(
+                id,
+                "Чужа книга",
+                authorId,
+                ManuscriptStatus.SUBMITTED,
+                Set.of(),
+                "Анотація",
+                "url",
+                Instant.now()
+        );
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+
+        AuthenticatedUser otherAuthor = asUserWithRole(otherAuthorId, UserRole.AUTHOR);
+        assertThrows(ForbiddenActionException.class, () -> manuscriptService.getManuscriptById(id, otherAuthor));
+    }
+
+    @Test
+    void getManuscriptById_AssignedEditorAndDesigner_Success() {
+        UUID id = UUID.randomUUID();
+        UUID editorId = UUID.randomUUID();
+        UUID designerId = UUID.randomUUID();
+
+        Manuscript manuscript = new Manuscript(
+                id,
+                "Книга в роботі",
+                null,
+                ManuscriptStatus.IN_PROGRESS,
+                Set.of(),
+                "Анотація",
+                "url",
+                Instant.now()
+        );
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(teamAssignmentService.isUserAssigned(id, editorId)).thenReturn(true);
+        when(teamAssignmentService.isUserAssigned(id, designerId)).thenReturn(true);
+
+        ManuscriptResponse editorResponse = manuscriptService.getManuscriptById(id, asUserWithRole(editorId, UserRole.EDITOR));
+        ManuscriptResponse designerResponse = manuscriptService.getManuscriptById(id, asUserWithRole(designerId, UserRole.DESIGNER));
+
+        assertEquals("Книга в роботі", editorResponse.title());
+        assertEquals("Книга в роботі", designerResponse.title());
+        verifyNoInteractions(userLookupService);
+    }
+
+    @Test
+    void getManuscriptById_UnassignedEditorAndDesigner_ThrowsForbidden() {
+        UUID id = UUID.randomUUID();
+        UUID editorId = UUID.randomUUID();
+        UUID designerId = UUID.randomUUID();
+
+        Manuscript manuscript = new Manuscript(
+                id,
+                "Закрита книга",
+                UUID.randomUUID(),
+                ManuscriptStatus.IN_PROGRESS,
+                Set.of(),
+                "Анотація",
+                "url",
+                Instant.now()
+        );
+        when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.of(manuscript));
+        when(teamAssignmentService.isUserAssigned(id, editorId)).thenReturn(false);
+        when(teamAssignmentService.isUserAssigned(id, designerId)).thenReturn(false);
+
+        AuthenticatedUser unassignedEditor = asUserWithRole(editorId, UserRole.EDITOR);
+        AuthenticatedUser unassignedDesigner = asUserWithRole(designerId, UserRole.DESIGNER);
+
+        assertThrows(ForbiddenActionException.class, () -> manuscriptService.getManuscriptById(id, unassignedEditor));
+        assertThrows(ForbiddenActionException.class, () -> manuscriptService.getManuscriptById(id, unassignedDesigner));
     }
 
     @Test
     void getManuscriptsById_ResourceNotFoundException() {
         UUID id = UUID.randomUUID();
+        AuthenticatedUser chiefEditor = asUserWithRole(UUID.randomUUID(), UserRole.CHIEF_EDITOR);
+
         when(manuscriptRepository.findByIdWithGenres(id)).thenReturn(Optional.empty());
-        assertThrows(ManuscriptNotFoundException.class, () -> manuscriptService.getManuscriptById(id));
+        assertThrows(ManuscriptNotFoundException.class, () -> manuscriptService.getManuscriptById(id, chiefEditor));
         verify(manuscriptRepository, times(1)).findByIdWithGenres(id);
     }
 
@@ -862,8 +1021,8 @@ public class ManuscriptServiceImplTest {
         when(genreRepository.findAllById(request.genreIds())).thenReturn(List.of(genre1, genre2));
         when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptResponse response = manuscriptService.updateManuscript(id, request, null);
 
@@ -1024,8 +1183,8 @@ public class ManuscriptServiceImplTest {
         when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenReturn(saved);
         when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/draft.txt");
 
-        UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request, draftFile());
 
@@ -1062,8 +1221,8 @@ public class ManuscriptServiceImplTest {
         when(manuscriptRepository.saveAndFlush(any(Manuscript.class))).thenReturn(saved);
         when(fileStorageService.put(anyString(), any(), anyLong(), anyString())).thenReturn("unibook/draft.txt");
 
-        UserSummary authorSummary = new UserSummary(authorId, "author@gmail.com", "Автор", UserRole.AUTHOR, "avatar.png");
-        when(userLookupService.findById(authorId)).thenReturn(Optional.of(authorSummary));
+        UserSummary authorSummary = new UserSummary(authorId, "Автор", "author@gmail.com", UserRole.AUTHOR, "avatar.png");
+        when(userLookupService.findAllByIds(Set.of(authorId))).thenReturn(Map.of(authorId, authorSummary));
 
         ManuscriptResponse response = manuscriptService.submitManuscript(asUser(authorId), request, draftFile());
 
@@ -1203,5 +1362,14 @@ public class ManuscriptServiceImplTest {
 
     private MockMultipartFile draftFile() {
         return new MockMultipartFile("draft", "draft.txt", "text/plain", "Текст чернетки".getBytes());
+    }
+
+    private AuthenticatedUser asUserWithRole(UUID userId, UserRole role) {
+        return new AuthenticatedUser(
+                userId,
+                role.name().toLowerCase() + "@gmail.com",
+                "password",
+                List.of(new SimpleGrantedAuthority("ROLE_" + role.name()))
+        );
     }
 }

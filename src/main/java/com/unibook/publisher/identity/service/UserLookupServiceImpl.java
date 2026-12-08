@@ -1,5 +1,6 @@
 package com.unibook.publisher.identity.service;
 
+import com.unibook.publisher.common.enums.UserRole;
 import com.unibook.publisher.identity.api.UserLookupService;
 import com.unibook.publisher.identity.api.UserSummary;
 import com.unibook.publisher.identity.repository.UserRepository;
@@ -33,5 +34,15 @@ public class UserLookupServiceImpl implements UserLookupService {
         return userRepository.findAllByIdWithProfile(ids).stream()
                 .map(UserSummary::from)
                 .collect(Collectors.toMap(UserSummary::id, Function.identity(), (us1, us2) -> us1));
+    }
+
+    @Override
+    public List<UserSummary> findAllByRole(UserRole role) {
+        if (role == null)
+            return Collections.emptyList();
+
+        return userRepository.findByRoleWithProfile(role).stream()
+                .map(UserSummary::from)
+                .toList();
     }
 }

@@ -8,8 +8,12 @@ import com.unibook.publisher.storage.FileStorageService;
 import io.minio.*;
 import io.minio.errors.ErrorResponseException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.MediaType;
+import org.springframework.http.MediaTypeFactory;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 public class S3FileStorageService implements FileStorageService {
@@ -55,8 +59,30 @@ public class S3FileStorageService implements FileStorageService {
 
     @Override
     public String put(String path, InputStream content, long size, String contentType) {
-        String resolvedContentType = contentType != null ? contentType : DEFAULT_CONTENT_TYPE;
+        String resolvedContentType = resolveContentType(path, contentType);
         return upload(path, content, size, resolvedContentType);
+    }
+
+    private String resolveContentType(String path, String contentType) {
+        String lower = path.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".md") || lower.endsWith(".txt")) {
+            return new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8).toString();
+        }
+
+        if (contentType == null || contentType.isBlank() || DEFAULT_CONTENT_TYPE.equals(contentType)) {
+            return MediaTypeFactory.getMediaType(path)
+                    .map(type -> "text".equalsIgnoreCase(type.getType()) && type.getCharset() == null
+                            ? new MediaType(type, StandardCharsets.UTF_8).toString()
+                            : type.toString())
+                    .orElse(DEFAULT_CONTENT_TYPE);
+        }
+
+        MediaType parsed = MediaType.parseMediaType(contentType);
+        if ("text".equalsIgnoreCase(parsed.getType()) && parsed.getCharset() == null) {
+            return new MediaType(parsed, StandardCharsets.UTF_8).toString();
+        }
+
+        return parsed.toString();
     }
 
     @Override

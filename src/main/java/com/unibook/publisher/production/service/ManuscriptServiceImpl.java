@@ -8,6 +8,7 @@ import com.unibook.publisher.common.exception.badrequest.InvalidFileTypeExceptio
 import com.unibook.publisher.common.exception.business.FileUploadException;
 import com.unibook.publisher.common.exception.notfound.GenreNotFoundException;
 import com.unibook.publisher.common.exception.notfound.ManuscriptNotFoundException;
+import com.unibook.publisher.common.exception.security.ForbiddenActionException;
 import com.unibook.publisher.common.exception.state.InvalidStateTransitionException;
 import com.unibook.publisher.common.exception.storage.FileReadException;
 import com.unibook.publisher.common.logging.AppLogger;
@@ -17,9 +18,10 @@ import com.unibook.publisher.identity.api.UserLookupService;
 import com.unibook.publisher.identity.api.UserSummary;
 import com.unibook.publisher.production.entity.Genre;
 import com.unibook.publisher.production.entity.Manuscript;
+import com.unibook.publisher.production.entity.TeamAssignment;
 import com.unibook.publisher.production.entity.request.*;
-import com.unibook.publisher.production.enums.ManuscriptStatus;
 import com.unibook.publisher.production.entity.response.ManuscriptResponse;
+import com.unibook.publisher.production.enums.ManuscriptStatus;
 import com.unibook.publisher.production.repository.GenreRepository;
 import com.unibook.publisher.production.repository.ManuscriptRepository;
 import com.unibook.publisher.storage.FileStorageService;
@@ -34,7 +36,6 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 @Service
 @Transactional(readOnly = true)
@@ -59,7 +60,15 @@ public class ManuscriptServiceImpl implements ManuscriptService {
     private final ApplicationEventPublisher publisher;
     private final AppLogger logger;
 
-    public ManuscriptServiceImpl(ManuscriptRepository manuscriptRepository, GenreRepository genreRepository, TeamAssignmentService teamAssignmentService, UserLookupService userLookupService, FileStorageService fileStorageService, ApplicationEventPublisher publisher, AppLogger logger) {
+    public ManuscriptServiceImpl(
+            ManuscriptRepository manuscriptRepository,
+            GenreRepository genreRepository,
+            TeamAssignmentService teamAssignmentService,
+            UserLookupService userLookupService,
+            FileStorageService fileStorageService,
+            ApplicationEventPublisher publisher,
+            AppLogger logger
+    ) {
         this.manuscriptRepository = manuscriptRepository;
         this.genreRepository = genreRepository;
         this.teamAssignmentService = teamAssignmentService;
@@ -74,52 +83,48 @@ public class ManuscriptServiceImpl implements ManuscriptService {
         UUID userId = currentUser.id();
         UserRole role = currentUser.getUserRole();
 
-        List<Manuscript> manuscripts;
-        manuscripts = switch (Objects.requireNonNull(role)) {
+        List<Manuscript> manuscripts = switch (Objects.requireNonNull(role)) {
             case AUTHOR -> manuscriptRepository.findByAuthorIdWithGenres(userId);
             case EDITOR, DESIGNER -> manuscriptRepository.findByAssignedUserIdWithGenres(userId);
             default -> manuscriptRepository.findAllWithGenres();
         };
 
-        if(status != null) {
+        if (status != null)
             manuscripts = manuscripts.stream()
                     .filter(m -> m.getStatus() == status)
                     .toList();
-        }
 
-        Set<UUID> authorIds = manuscripts.stream()
-                .map(Manuscript::getAuthorId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-
-        Map<UUID, UserSummary> userMap = userLookupService.findAllByIds(authorIds);
-        return manuscripts.stream()
-                .map(m -> ManuscriptResponse.from(m, userMap))
-                .toList();
+        return toManuscriptResponses(manuscripts);
     }
 
     @Override
-    @PreAuthorize("hasAnyRole('CHIEF_EDITOR', 'ACCOUNTANT', 'ADMIN')")
-    public ManuscriptResponse getManuscriptById(UUID id) {
+    public ManuscriptResponse getManuscriptById(UUID id, AuthenticatedUser currentUser) {
         Manuscript manuscript = manuscriptRepository.findByIdWithGenres(id)
                 .orElseThrow(() -> new ManuscriptNotFoundException(id));
+
+        UserRole role = Objects.requireNonNull(currentUser.getUserRole());
+        UUID userId = currentUser.id();
+
+        boolean hasAccess = switch (role) {
+            case CHIEF_EDITOR, ACCOUNTANT, ADMIN -> true;
+            case AUTHOR -> Objects.equals(manuscript.getAuthorId(), userId);
+            case EDITOR, DESIGNER -> teamAssignmentService.isUserAssigned(id, userId);
+        };
+
+        if (!hasAccess)
+            throw new ForbiddenActionException("У вас немає доступу до цього рукопису");
+
         return toManuscriptResponse(manuscript);
     }
 
     @Override
     @PreAuthorize("hasAnyRole('CHIEF_EDITOR', 'ACCOUNTANT', 'ADMIN')")
     public List<ManuscriptResponse> getManuscripts(ManuscriptStatus status) {
-        List<Manuscript> manuscripts = (status == null) ? manuscriptRepository.findAllWithGenres() : manuscriptRepository.findByStatusWithGenres(status);
-        Set<UUID> userIds = manuscripts.stream()
-                .flatMap(m -> Stream.of(m.getAuthorId()))
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
+        List<Manuscript> manuscripts = (status == null)
+                ? manuscriptRepository.findAllWithGenres()
+                : manuscriptRepository.findByStatusWithGenres(status);
 
-        Map<UUID, UserSummary> userMap = userLookupService.findAllByIds(userIds);
-
-        return manuscripts.stream()
-                .map(m -> ManuscriptResponse.from(m, userMap))
-                .toList();
+        return toManuscriptResponses(manuscripts);
     }
 
     @Override
@@ -130,20 +135,13 @@ public class ManuscriptServiceImpl implements ManuscriptService {
             manuscripts = manuscriptRepository.findByAuthorIdWithGenres(userId);
         } else {
             List<UUID> manuscriptIds = teamAssignmentService.getManuscriptIdsForUser(userId, role);
-            if (manuscriptIds.isEmpty()) {
+            if (manuscriptIds.isEmpty())
                 return List.of();
-            }
+
             manuscripts = manuscriptRepository.findAllByIdWithGenres(manuscriptIds);
         }
 
-        Set<UUID> authorIds = manuscripts.stream()
-                .map(Manuscript::getAuthorId)
-                .collect(Collectors.toSet());
-        Map<UUID, UserSummary> userMap = userLookupService.findAllByIds(authorIds);
-
-        return manuscripts.stream()
-                .map(m -> ManuscriptResponse.from(m, userMap))
-                .toList();
+        return toManuscriptResponses(manuscripts);
     }
 
     @Override
@@ -152,7 +150,8 @@ public class ManuscriptServiceImpl implements ManuscriptService {
     public ManuscriptResponse approveManuscript(UUID id, AuthenticatedUser currentUser, ManuscriptApprovalRequest request) {
         UUID chiefEditorId = currentUser.id();
 
-        Manuscript manuscript = manuscriptRepository.findByIdWithGenres(id).orElseThrow(() -> new ManuscriptNotFoundException(id));
+        Manuscript manuscript = manuscriptRepository.findByIdWithGenres(id)
+                .orElseThrow(() -> new ManuscriptNotFoundException(id));
         if (!manuscript.getStatus().canTransitionTo(ManuscriptStatus.IN_PROGRESS)) {
             throw new InvalidStateTransitionException(
                     "Manuscript",
@@ -179,7 +178,8 @@ public class ManuscriptServiceImpl implements ManuscriptService {
                 updated.getManuscriptId(),
                 updated.getTitle(),
                 chiefEditorId,
-                updated.getAuthorId()));
+                updated.getAuthorId()
+        ));
 
         publisher.publishEvent(new WorkerAssignedEvent(
                 updated.getManuscriptId(),
@@ -187,7 +187,8 @@ public class ManuscriptServiceImpl implements ManuscriptService {
                 chiefEditorId,
                 request.editorId(),
                 UserRole.EDITOR,
-                updated.getAuthorId()));
+                updated.getAuthorId()
+        ));
         return toManuscriptResponse(updated);
     }
 
@@ -276,12 +277,12 @@ public class ManuscriptServiceImpl implements ManuscriptService {
 
         if (draft == null || draft.isEmpty())
             throw new FileIsEmptyException();
+
         validateDraftFile(draft);
 
         Set<Genre> genres = new HashSet<>();
-        if(request.genreIds() != null && !request.genreIds().isEmpty()) {
+        if (request.genreIds() != null && !request.genreIds().isEmpty())
             genres.addAll(genreRepository.findAllById(request.genreIds()));
-        }
 
         Manuscript manuscript = new Manuscript(
                 null,
@@ -293,7 +294,6 @@ public class ManuscriptServiceImpl implements ManuscriptService {
                 PENDING_DRAFT_PATH,
                 Instant.now()
         );
-        // Спершу отримуємо id рукопису для шляху в MinIO; якщо завантаження впаде - транзакція відкотить INSERT
         Manuscript pending = manuscriptRepository.saveAndFlush(manuscript);
         String uploadedPath = uploadDraft(authorId, pending.getManuscriptId(), draft);
 
@@ -334,8 +334,8 @@ public class ManuscriptServiceImpl implements ManuscriptService {
         Set<Genre> genres = new HashSet<>(genreRepository.findAllById(request.genreIds()));
         if (genres.size() != request.genreIds().size()) {
             Set<UUID> found = genres.stream()
-                    .map(Genre::getGenreId).
-                    collect(Collectors.toSet());
+                    .map(Genre::getGenreId)
+                    .collect(Collectors.toSet());
             Set<UUID> missing = request.genreIds().stream()
                     .filter(genreId -> !found.contains(genreId))
                     .collect(Collectors.toSet());
@@ -351,6 +351,7 @@ public class ManuscriptServiceImpl implements ManuscriptService {
             manuscript.setAnnotation(request.annotation());
             if (uploadedPath != null)
                 manuscript.setDraftFileUrl(uploadedPath);
+
             manuscript.getGenres().clear();
             manuscript.getGenres().addAll(genres);
 
@@ -367,6 +368,17 @@ public class ManuscriptServiceImpl implements ManuscriptService {
                 id, updated.getTitle(), updated.getGenres().size());
 
         return toManuscriptResponse(updated);
+    }
+
+    @Override
+    @Transactional
+    public void deleteManuscript(UUID id) {
+        Manuscript manuscript = manuscriptRepository.findByIdWithGenres(id)
+                .orElseThrow(() -> new ManuscriptNotFoundException(id));
+        manuscript.getGenres().clear();
+        manuscriptRepository.save(manuscript);
+        manuscriptRepository.delete(manuscript);
+        logger.info("Deleted manuscript {} '{}'", id, manuscript.getTitle());
     }
 
     private void validateDraftFile(MultipartFile draft) {
@@ -427,22 +439,61 @@ public class ManuscriptServiceImpl implements ManuscriptService {
         return filename.substring(lastIndexOfDot).toLowerCase();
     }
 
-    @Override
-    @Transactional
-    public void deleteManuscript(UUID id) {
-        Manuscript manuscript = manuscriptRepository.findByIdWithGenres(id)
-                .orElseThrow(() -> new ManuscriptNotFoundException(id));
-        manuscript.getGenres().clear();
-        manuscriptRepository.save(manuscript);
-        manuscriptRepository.delete(manuscript);
-        logger.info("Deleted manuscript {} '{}'", id, manuscript.getTitle());
+    private ManuscriptResponse toManuscriptResponse(Manuscript manuscript) {
+        List<TeamAssignment> assignments =
+                teamAssignmentService.getAssignmentsForManuscript(manuscript.getManuscriptId());
+
+        Set<UUID> userIds = new HashSet<>();
+        if (manuscript.getAuthorId() != null)
+            userIds.add(manuscript.getAuthorId());
+
+        for (TeamAssignment assignment : assignments)
+            if (assignment.getUserId() != null)
+                userIds.add(assignment.getUserId());
+
+
+        Map<UUID, UserSummary> userMap = userIds.isEmpty()
+                ? Collections.emptyMap()
+                : userLookupService.findAllByIds(userIds);
+
+        return ManuscriptResponse.from(manuscript, userMap, assignments);
     }
 
-    private ManuscriptResponse toManuscriptResponse(Manuscript manuscript) {
-        Map<UUID, UserSummary> userMap = userLookupService.findById(manuscript.getAuthorId())
-                .map(summary -> Map.of(manuscript.getAuthorId(), summary))
-                .orElse(Collections.emptyMap());
+    private List<ManuscriptResponse> toManuscriptResponses(List<Manuscript> manuscripts) {
+        if (manuscripts.isEmpty())
+            return List.of();
 
-        return ManuscriptResponse.from(manuscript, userMap);
+        List<UUID> manuscriptIds = manuscripts.stream()
+                .map(Manuscript::getManuscriptId)
+                .filter(Objects::nonNull)
+                .toList();
+
+        Map<UUID, List<TeamAssignment>> assignmentsByManuscriptId =
+                teamAssignmentService.getAssignmentsForManuscripts(manuscriptIds).stream()
+                        .collect(Collectors.groupingBy(ta -> ta.getManuscript().getManuscriptId()));
+
+        Set<UUID> userIds = new HashSet<>();
+        for (Manuscript manuscript : manuscripts) {
+            if (manuscript.getAuthorId() != null)
+                userIds.add(manuscript.getAuthorId());
+
+            List<TeamAssignment> manuscriptAssignments =
+                    assignmentsByManuscriptId.getOrDefault(manuscript.getManuscriptId(), List.of());
+            for (TeamAssignment assignment : manuscriptAssignments)
+                if (assignment.getUserId() != null)
+                    userIds.add(assignment.getUserId());
+        }
+
+        Map<UUID, UserSummary> userMap = userIds.isEmpty()
+                ? Collections.emptyMap()
+                : userLookupService.findAllByIds(userIds);
+
+        return manuscripts.stream()
+                .map(manuscript -> ManuscriptResponse.from(
+                        manuscript,
+                        userMap,
+                        assignmentsByManuscriptId.getOrDefault(manuscript.getManuscriptId(), List.of())
+                ))
+                .toList();
     }
 }
