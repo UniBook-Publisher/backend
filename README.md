@@ -706,3 +706,24 @@ docker compose up -d
   - `POST /api/v1/covers/ai-analysis` (`multipart/form-data`: `file`, опціонально `manuscriptId`) — валідує зображення (`JPEG`, `PNG`, `WEBP`), передає його в `ChatClient` через `.media(...)`, мапить відповідь у Java 25 `Record` (`CoverAnalysisResult`) через `.entity(...)`, фіксує час обробки, `requestedByUserId` та аудит `@AuditAction("ANALYZE_COVER_AI")` і зберігає запис у таблицю `cover_ai_analyses`. При помилці моделі спрацьовує детермінований **fallback** (`MANUAL_REVIEW_REQUIRED`, `fallback = true`).
   - `GET /api/v1/covers/ai-analysis?verdict=...` — повертає історію AI-аналізів у вигляді списку (відсортованого за датою спаданням) з опціональною фільтрацією за `verdict`.
 - **Інтеграційне тестування**: клас `CoverAiAnalysisApiIntegrationTest` (`@IntegrationTest`) перевіряє повний ланцюжок через `MockMvc` із заглушкою `@MockitoBean ChatModel` та прямою перевіркою записів у PostgreSQL через `JdbcClient`.
+
+---
+
+### 7.8. Глобальний аудит (AOP), фонові задачі та початкове наповнення (Seeders)
+
+- **Глобальний аудит (`common.audit`)**: реалізовано через Spring AOP (`AuditAspect` + анотація `@AuditAction`). Усі ключові бізнес-дії автоматично фіксуються в таблиці `audit_logs` (`AuditLogEntity`, `AuditLogService`) із зазначенням користувача, дії, часу та контексту.
+- **Фонові планові задачі (`@Scheduled`)**:
+  - `EventPublicationCleanupJob` (`common.scheduling`) — очищення завершених публікацій подій Spring Modulith.
+  - `ExpiredRefreshTokenCleanupJob` (`identity.scheduling`) — періодичне видалення протермінованих refresh-токенів із БД.
+  - `ReadNotificationCleanupJob` (`communication.scheduling`) — очищення старих прочитаних сповіщень.
+  - `ConnectionPoolStatsJob`, `HttpTrafficStatsJob`, `InstanceHeartbeatJob` (`common.scheduling`) — періодичне логування метрик пулу з'єднань HikariCP, HTTP-трафіку та стану інстансу.
+- **Управління аватарами (`AvatarStorageService`)**: завантаження та віддача аватарів профілю користувачів через абстракцію `FileStorageService`.
+- **Початкове наповнення БД (Data Seeders)**: `IdentityDataSeeder`, `ProductionDataSeeder`, `EditorialDataSeeder`, `CommunicationDataSeeder`, `FinanceDataSeeder` — автоматично наповнюють базу тестовими ролями, користувачами, жанрами, рукописами, контрактами та сповіщеннями для швидкого старту.
+
+---
+
+### 7.9. Агрегований дашборд адміністратора (`GET /api/v1/admin/dashboard`)
+
+- Для ролі `ADMIN` реалізовано фасадний модуль `dashboard` (`AdminDashboardController.getDashboard()`), який асинхронно (`CompletableFuture.supplyAsync(...).orTimeout(5, TimeUnit.SECONDS)`) агрегує зведену статистику з модулів `production` (`ProductionStatsService`), `finance` (`FinanceStatsService`) та `identity` (`UserStatsService`) через їхні публічні `@NamedInterface("api")` інтерфейси без порушення меж Spring Modulith.
+- **Нюанс `ThreadLocal` у `CompletableFuture`**: потоки з `ForkJoinPool.commonPool()` не наслідують `ThreadLocal`-контекст HTTP-потоку (`SecurityContext`, `MDC`, поточну транзакцію). Це безпечно, оскільки перевірка ролі `ADMIN` виконується до входу в контролер, а кожен `*StatsService.getStats()` відкриває власну `@Transactional(readOnly = true)` без звернення до `SecurityContext`.
+- Повертає `AdminDashboardResponse` із кількістю рукописів за кожним статусом, метриками редактури, топ-5 жанрів, останніми рукописами й контрактами, сумами авансів, середнім роялті та розподілом користувачів за ролями.
