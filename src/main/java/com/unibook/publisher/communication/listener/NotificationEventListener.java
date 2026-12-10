@@ -1,20 +1,27 @@
 package com.unibook.publisher.communication.listener;
 
 
+import com.unibook.publisher.common.enums.UserRole;
 import com.unibook.publisher.common.event.*;
 import com.unibook.publisher.common.logging.AppLogger;
 import com.unibook.publisher.communication.entity.NotificationType;
 import com.unibook.publisher.communication.service.NotificationService;
+import com.unibook.publisher.identity.api.UserLookupService;
+import com.unibook.publisher.identity.api.UserSummary;
 import org.springframework.modulith.events.ApplicationModuleListener;
 import org.springframework.stereotype.Component;
 
 @Component
 public class NotificationEventListener {
     private final NotificationService notificationService;
+    private final UserLookupService userLookupService;
     private final AppLogger logger;
 
-    public NotificationEventListener(NotificationService notificationService, AppLogger logger) {
+    public NotificationEventListener(NotificationService notificationService,
+                                     UserLookupService userLookupService,
+                                     AppLogger logger) {
         this.notificationService = notificationService;
+        this.userLookupService = userLookupService;
         this.logger = logger;
     }
 
@@ -30,6 +37,17 @@ public class NotificationEventListener {
                 "Ваш рукопис '" + event.manuscriptTitle() + "' успішно надіслано та передано на модерацію.",
                 NotificationType.MANUSCRIPT_STATUS
         );
+
+        for (UserSummary chiefEditor : userLookupService.findAllByRole(UserRole.CHIEF_EDITOR)) {
+            notificationService.send(
+                    chiefEditor.id(),
+                    event.authorId(),
+                    event.manuscriptId(),
+                    "Надійшла нова заявка",
+                    "Подано новий рукопис '" + event.manuscriptTitle() + "', він очікує на розгляд.",
+                    NotificationType.MANUSCRIPT_STATUS
+            );
+        }
     }
 
     @ApplicationModuleListener

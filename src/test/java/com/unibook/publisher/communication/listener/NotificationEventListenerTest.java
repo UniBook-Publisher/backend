@@ -6,6 +6,8 @@ import com.unibook.publisher.common.event.*;
 import com.unibook.publisher.common.logging.AppLogger;
 import com.unibook.publisher.communication.entity.NotificationType;
 import com.unibook.publisher.communication.service.NotificationService;
+import com.unibook.publisher.identity.api.UserLookupService;
+import com.unibook.publisher.identity.api.UserSummary;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -15,10 +17,12 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
@@ -26,6 +30,9 @@ class NotificationEventListenerTest {
 
     @Mock
     private NotificationService notificationService;
+
+    @Mock
+    private UserLookupService userLookupService;
 
     @Mock
     private AppLogger logger;
@@ -43,8 +50,14 @@ class NotificationEventListenerTest {
     class ManuscriptLifecycleTests {
 
         @Test
-        @DisplayName("onManuscriptSubmitted: системне сповіщення автору про подачу")
+        @DisplayName("onManuscriptSubmitted: сповіщення автору про подачу і кожному головному редактору про нову заявку")
         void onManuscriptSubmitted_Success() {
+            UUID chiefEditor1 = UUID.randomUUID();
+            UUID chiefEditor2 = UUID.randomUUID();
+            when(userLookupService.findAllByRole(UserRole.CHIEF_EDITOR)).thenReturn(List.of(
+                    new UserSummary(chiefEditor1, "Головний 1", "chief1@test.local", UserRole.CHIEF_EDITOR, null),
+                    new UserSummary(chiefEditor2, "Головний 2", "chief2@test.local", UserRole.CHIEF_EDITOR, null)
+            ));
             ManuscriptSubmittedEvent event = new ManuscriptSubmittedEvent(manuscriptId, manuscriptTitle, authorId);
 
             listener.onManuscriptSubmitted(event);
@@ -57,6 +70,16 @@ class NotificationEventListenerTest {
                     contains(manuscriptTitle),
                     eq(NotificationType.MANUSCRIPT_STATUS)
             );
+            for (UUID chiefEditorId : List.of(chiefEditor1, chiefEditor2)) {
+                verify(notificationService).send(
+                        eq(chiefEditorId),
+                        eq(authorId),
+                        eq(manuscriptId),
+                        eq("Надійшла нова заявка"),
+                        contains(manuscriptTitle),
+                        eq(NotificationType.MANUSCRIPT_STATUS)
+                );
+            }
         }
 
         @Test
