@@ -19,4 +19,6 @@ public interface FeedbackThreadRepository extends JpaRepository<FeedbackThread, 
     List<FeedbackThread> findByChapterIdAndStatusWithMessages(@Param("chapterId") UUID chapterId, @Param("status") ThreadStatus status);
 
     List<FeedbackThread> findByChapter_Manuscript_ManuscriptId(UUID manuscriptId);
+
+    long countByStatus(ThreadStatus status);
 }
