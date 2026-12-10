@@ -2,6 +2,7 @@ package com.unibook.publisher.production.repository;
 
 import com.unibook.publisher.production.entity.Manuscript;
 import com.unibook.publisher.production.enums.ManuscriptStatus;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -31,4 +32,11 @@ public interface ManuscriptRepository extends JpaRepository<Manuscript, UUID> {
 
     @Query("SELECT distinct m from Manuscript m LEFT JOIN FETCH m.genres WHERE m.manuscriptId in :ids")
     List<Manuscript> findAllByIdWithGenres(@Param("ids") Collection<UUID> ids);
+
+    long countByStatus(ManuscriptStatus status);
+
+    List<Manuscript> findTop5ByOrderBySubmittedAtDesc();
+
+    @Query("SELECT g.genreName, COUNT(m) FROM Manuscript m JOIN m.genres g GROUP BY g.genreName ORDER BY COUNT(m) DESC")
+    List<Object[]> findTopGenres(Pageable pageable);
 }
